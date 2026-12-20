@@ -26,33 +26,31 @@ jobs:
             -lm -o /tmp/gs_flowstate_cli
           /tmp/gs_flowstate_cli --chaos-bench
 
-      - name: Set up JDK 17
+      - name: Setup JDK 17
         uses: actions/setup-java@v4
         with:
+          distribution: temurin
           java-version: '17'
-          distribution: 'temurin'
-
-      - name: Set up Android SDK, NDK 26.3 & CMake 3.22
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android NDK 26.3.11579264 & CMake 3.22.1
-        run: |
-          sdkmanager --install "platforms;android-35" "build-tools;35.0.0" "ndk;26.3.11579264" "cmake;3.22.1"
 
       - name: Setup Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
+      - name: Install Android SDK 35, NDK 26.3 & CMake 3.22
+        run: |
+          SDKMGR="$(find /usr/local/lib/android/sdk/cmdline-tools -name sdkmanager | head -n 1)"
+          yes | "$SDKMGR" --licenses > /dev/null || true
+          "$SDKMGR" "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1" "ndk;26.3.11579264"
+
       - name: Restore Persistent Release Keystore
         env:
           GS_PAY_KEYSTORE_B64: ${{ secrets.GS_PAY_KEYSTORE_B64 }}
         run: |
           if [ -n "$GS_PAY_KEYSTORE_B64" ]; then
-            echo "$GS_PAY_KEYSTORE_B64" | base64 -d > app/groundpay.p12
+            printf '%s' "$GS_PAY_KEYSTORE_B64" | base64 -d > app/groundpay.p12
             ls -lh app/groundpay.p12
           else
-            echo "WARNING: GS_PAY_KEYSTORE_B64 not set; generating fallback key"
             keytool -genkeypair -v -keystore app/groundpay.p12 -storetype PKCS12 \
               -storepass groundpay2026 -keypass groundpay2026 -alias groundpay \
               -keyalg RSA -keysize 2048 -validity 10000 \
@@ -60,16 +58,21 @@ jobs:
           fi
 
       - name: Build Signed R8 Release APK
+        env:
+          ANDROID_HOME: /usr/local/lib/android/sdk
         run: |
           gradle assembleRelease --no-daemon --stacktrace
           cp app/build/outputs/apk/release/app-release.apk GroundPay-v1.0.0-nfc-p2p.apk
           ls -lh GroundPay-v1.0.0-nfc-p2p.apk
 
-      - name: Publish APK to GitHub Release (latest)
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v1.0.0-nfc-p2p
-          name: "GroundPay v1.0.0 — FlowState NFC + Zero-Mining P2P"
-          make_latest: true
-          files: |
-            GroundPay-v1.0.0-nfc-p2p.apk
+      - name: Publish Signed APK to GitHub Release (latest)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest GroundPay-v1.0.0-nfc-p2p.apk --clobber
+          else
+            gh release create latest GroundPay-v1.0.0-nfc-p2p.apk \
+              --title "GroundPay v1.0.0 — FlowState NFC + Zero-Mining P2P" \
+              --notes "ARM64 0-GC C11 Kernel (160B Fixed Frame, ARMv8 CNTVCT_EL0 Distance Bounding) + Dual-Mode NFC (HCE Card + Reader) + Zero-Mining LAN UDP:9840 P2P Gossip + Ethereum Base Sepolia L2 Merkle Anchor + R8 Signed Release APK."
+          fi
