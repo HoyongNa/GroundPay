@@ -1,0 +1,24 @@
+name = "snk_rollup_server"
+title = "다중접속 5원칙 SSE/gzip 롤업 서버 (:8840)"
+layer = "sink"
+package_kind = "sink"
+frequency_hz = 100
+language = "js"
+
+[[functions]]
+name = "sub_rollup_server"
+file = "serve_groundpay.mjs"
+
+[[functions]]
+name = "serve_groundpay"
+file = "serve_groundpay.mjs"
+
+[[functions]]
+name = "pub_rollup_server"
+file = "serve_groundpay.mjs"
+
+[[inputs]]
+channel = "/pay/ledger_block"
+
+[[outputs]]
+channel = "/pay/sse_board"

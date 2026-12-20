@@ -1,0 +1,40 @@
+@import "tailwindcss";
+
+:root {
+  --gs-px: 1px;
+  --ink: #0f172a;
+  --muted: #475569;
+  --line: #cbd5e1;
+  --surface: #f8fafc;
+  --accent: #0f172a;
+  --ok: #047857;
+  --danger: #b91c1c;
+}
+
+@media (min-resolution: 2dppx) { :root { --gs-px: 0.5px; } }
+@media (min-resolution: 3dppx) { :root { --gs-px: 0.3333px; } }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background: #ffffff;
+  color: var(--ink);
+  font-family: 'Pretendard Variable', 'Pretendard', system-ui, -apple-system, sans-serif;
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.cnc-card {
+  background: #ffffff;
+  border: var(--gs-px) solid var(--line);
+  border-radius: 12px;
+}
+
+.cnc-btn {
+  border: var(--gs-px) solid var(--line);
+  border-radius: 10px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 60ms linear;
+}
+.cnc-btn:active { transform: translate3d(0, 1px, 0); }

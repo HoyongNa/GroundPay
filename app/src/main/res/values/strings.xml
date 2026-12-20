@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">GroundPay</string>
+    <string name="hce_service_desc">GroundPay 오프라인 NFC 상태공간 바우처 (160B C11)</string>
+    <string name="hce_aid_desc">GroundPay FlowState NFC AID</string>
+</resources>

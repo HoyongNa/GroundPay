@@ -1,0 +1,24 @@
+name = "pkg_ui_wallet_tap"
+title = "Svelte 5 NFC 탭 지갑 · 상태공간 보너스 · 공격 방어 패널"
+layer = "ui"
+package_kind = "ui"
+frequency_hz = 120
+language = "svelte"
+
+[[functions]]
+name = "sub_wallet_tap"
+file = "WalletTapPanel.svelte"
+
+[[functions]]
+name = "render_wallet_tap"
+file = "WalletTapPanel.svelte"
+
+[[functions]]
+name = "pub_wallet_tap"
+file = "WalletTapPanel.svelte"
+
+[[inputs]]
+channel = "/pay/sse_board"
+
+[[outputs]]
+channel = "/pay/ui_tap_cmd"

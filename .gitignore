@@ -1,0 +1,12 @@
+.work/
+build/
+app/build/
+.gradle/
+frontend/node_modules
+frontend/node_modules/
+app/groundpay.p12
+*.apk
+*.aab
+*.log
+local.properties
+.DS_Store

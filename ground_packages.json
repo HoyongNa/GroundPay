@@ -1,0 +1,11 @@
+{
+  "schema": "groundstudio.ros2-packages/2",
+  "project": "GroundPay",
+  "title": "GroundPay (FlowState Protocol v1.0) · 상태공간 이력 화폐 + 나노초 거리제한 오프라인 NFC 결제 (8 ROS2 Pkgs · 0-GC C11 · Svelte 5)",
+  "port": 8840,
+  "hasLiveUi": true,
+  "webappRoot": "dist_ui",
+  "frontendRoot": "frontend",
+  "packagesRoot": "packages",
+  "platformRuntime": "groundpay_flowstate_c11_svelte5"
+}

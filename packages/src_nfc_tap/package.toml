@@ -1,0 +1,24 @@
+name = "src_nfc_tap"
+title = "NFC 오프라인 탭 · ARMv8 CNTVCT_EL0 나노초 클럭 소스"
+layer = "source"
+package_kind = "source"
+frequency_hz = 400
+language = "c11"
+
+[[functions]]
+name = "sub_nfc_tap"
+file = "capture_nfc_tap.h"
+
+[[functions]]
+name = "capture_nfc_tap"
+file = "capture_nfc_tap.c"
+
+[[functions]]
+name = "pub_nfc_tap"
+file = "capture_nfc_tap.c"
+
+[[inputs]]
+channel = "/pay/ui_tap_cmd"
+
+[[outputs]]
+channel = "/pay/nfc_raw_tap"

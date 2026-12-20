@@ -1,0 +1,24 @@
+name = "pkg_release_gate"
+title = "GP-01..GP-12 자동 회귀 & 5대 카오스 보안 게이트"
+layer = "cpu"
+package_kind = "periodic"
+frequency_hz = 10
+language = "js"
+
+[[functions]]
+name = "sub_release_gate"
+file = "verify_requirements.mjs"
+
+[[functions]]
+name = "verify_groundpay_gate"
+file = "verify_requirements.mjs"
+
+[[functions]]
+name = "pub_release_gate"
+file = "verify_requirements.mjs"
+
+[[inputs]]
+channel = "/pay/ledger_block"
+
+[[outputs]]
+channel = "/pay/gate_report"
