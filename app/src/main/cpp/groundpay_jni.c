@@ -21,7 +21,7 @@ static void ensure_inited_locked(void) {
     if (g_inited) return;
     uint8_t key[32];
     fill_default_key(key);
-    /* 18 ms physical ISO-DEP reader margin (real Android HCE/card RTT ~4-14ms; remote relay adds +35-150ms) */
+    /* 18 ms physical ISO-DEP reader margin (real Android HCE rapid challenge RTT ~3-11ms; remote relay adds +35-150ms) */
     gs_ledger_init(&g_live, key, 18000000.0);
     uint64_t t0 = gs_read_hw_clock_ns();
     /* Fixed 5,000 T Genesis Supply: 4,000 T Wallets + 1,000 T Conservation Pool P (Delta M === 0!) */
@@ -30,8 +30,11 @@ static void ensure_inited_locked(void) {
     gs_ledger_mint(&g_live, 3u, 1000ULL, t0 + 2000ULL);
     gs_ledger_mint(&g_live, 4u, 900ULL, t0 + 3000ULL);
     gs_ledger_mint(&g_live, 5u, 900ULL, t0 + 4000ULL);
+    /* Verified Physical Merchants (Anti-Sybil One-Way Bonus: Consumer -> Verified Merchant ONLY!) */
+    gs_ledger_set_merchant(&g_live, 3u, 1u);
+    gs_ledger_set_merchant(&g_live, 4u, 1u);
+    gs_ledger_set_merchant(&g_live, 5u, 1u);
     gs_ledger_fund_pool(&g_live, 1000ULL, 1000ULL);
-    /* Give Wallet 1 a realistic virtuous history (x=1.65 -> 100 T immediately boosts to ~119-120 T!) */
     g_live.wallets[1].flow.state_x = 1.65;
     g_live.wallets[2].flow.state_x = 0.45;
     g_inited = 1;
@@ -105,6 +108,7 @@ Java_ai_groundstudio_pay_GroundPayNative_nativeCommitTx(
         (uint32_t)voucherCounter
     );
     uint64_t pool_after = g_live.conservation_pool;
+    int to_merchant = (toId >= 1 && toId < (jint)GS_MAX_WALLETS) ? (int)g_live.wallets[toId].is_verified_merchant : 0;
     pthread_mutex_unlock(&g_live_mtx);
 
     char tx_hex[65];
@@ -113,13 +117,14 @@ Java_ai_groundstudio_pay_GroundPayNative_nativeCommitTx(
     snprintf(
         buf, sizeof(buf),
         "{\"status\":%d,\"amount\":%llu,\"bonus\":%llu,\"friction\":%llu,\"receiverNet\":%llu,"
-        "\"governorPct\":%.1f,\"poolAfter\":%llu,\"stateX\":%.3f,\"bonusPct\":%.1f,"
+        "\"toMerchant\":%s,\"governorPct\":%.1f,\"poolAfter\":%llu,\"stateX\":%.3f,\"bonusPct\":%.1f,"
         "\"novelty\":%.2f,\"rttUs\":%.1f,\"excessUs\":%.1f,\"frameBytes\":%zu,\"txHash\":\"%.16s\"}",
         (int)rc.status,
         (unsigned long long)rc.frame.amount_units,
         (unsigned long long)rc.frame.bonus_units,
         (unsigned long long)rc.friction_units,
         (unsigned long long)rc.receiver_net_units,
+        to_merchant ? "true" : "false",
         rc.governor_gain * 100.0,
         (unsigned long long)pool_after,
         rc.flow.x_next,
@@ -169,7 +174,7 @@ Java_ai_groundstudio_pay_GroundPayNative_nativeBuildHceVoucher160(
     uint64_t now_ns = gs_read_hw_clock_ns();
     GsWallet *w = (fromId >= 1 && fromId < (jint)GS_MAX_WALLETS) ? &g_live.wallets[fromId] : &g_live.wallets[1];
     f.magic = 0x47504159u;
-    f.version = 0x0110u;
+    f.version = 0x0120u; /* v1.2 StrongBox/TEE ECDSA + 2-Way Distance Bounding */
     f.flags = 3u;
     f.from_wallet = (uint32_t)fromId;
     f.to_wallet = (uint32_t)toId;
@@ -285,12 +290,13 @@ Java_ai_groundstudio_pay_GroundPayNative_nativeGetStateJson(JNIEnv *env, jclass 
         const GsWallet *w = &g_live.wallets[i];
         pos += snprintf(
             out + pos, sizeof(out) - (size_t)pos,
-            "%s{\"id\":%u,\"bal\":%llu,\"x\":%.3f,\"frozen\":%s,\"wash\":%u,\"vc\":%u}",
+            "%s{\"id\":%u,\"bal\":%llu,\"x\":%.3f,\"frozen\":%s,\"merchant\":%s,\"wash\":%u,\"vc\":%u}",
             (i > 1u) ? "," : "",
             w->wallet_id,
             (unsigned long long)w->balance_units,
             w->flow.state_x,
             w->frozen ? "true" : "false",
+            w->is_verified_merchant ? "true" : "false",
             w->flow.wash_blocked_count,
             w->last_voucher_counter
         );
@@ -312,6 +318,8 @@ Java_ai_groundstudio_pay_GroundPayNative_nativeRunChaosBench(JNIEnv *env, jclass
     for (uint32_t w = 1u; w <= 50u; ++w) {
         gs_ledger_mint(&g_bench, w, 100000ULL, t_base + w * 1000ULL);
     }
+    for (uint32_t m = 10u; m <= 19u; ++m) gs_ledger_set_merchant(&g_bench, m, 1u);
+    for (uint32_t m = 40u; m <= 50u; ++m) gs_ledger_set_merchant(&g_bench, m, 1u);
     gs_ledger_fund_pool(&g_bench, 100000ULL, 100000ULL);
     uint64_t genesis_supply = g_bench.total_minted;
 
@@ -340,6 +348,19 @@ Java_ai_groundstudio_pay_GroundPayNative_nativeRunChaosBench(JNIEnv *env, jclass
     uint64_t pair_after = g_bench.wallets[3].balance_units + g_bench.wallets[4].balance_units;
     uint32_t wash_blocked = g_bench.wallets[3].flow.wash_blocked_count;
     int wash_loses = (pair_after < pair_before && g_bench.total_friction_collected > 0ULL);
+
+    /* 10-Account Sybil Ring Cycle Attack (W21->W22->...->W30->W21): MUST extract 0 bonus! */
+    uint64_t sybil_bonus = 0ULL;
+    for (uint32_t s = 0u; s < 10u; ++s) {
+        uint32_t sw = 21u + s;
+        uint32_t dw = 21u + ((s + 1u) % 10u);
+        g_bench.wallets[sw].flow.state_x = 2.5;
+        GsTxReceipt sr = gs_ledger_commit_tx(&g_bench, sw, dw, 100ULL, GS_ACT_SERVICE,
+            (uint64_t)(77000u + s), t_base + 150000000000ULL + (uint64_t)s * 500000000ULL,
+            (uint32_t)clean_rtt, 1, 0, 0u);
+        sybil_bonus += sr.frame.bonus_units;
+    }
+    int sybil_immune = (sybil_bonus == 0ULL);
 
     int replay_caught = 0;
     for (int i = 0; i < 10; ++i) {
@@ -374,18 +395,21 @@ Java_ai_groundstudio_pay_GroundPayNative_nativeRunChaosBench(JNIEnv *env, jclass
     gs_ledger_merkle_root(&g_bench, mroot);
     char mhex[65];
     gs_hex32(mroot, mhex);
-    int zero_inf = (g_bench.total_minted == genesis_supply && g_bench.total_bonus_minted == 0ULL && diff == 0 && max_100_recv >= 115ULL && dem_col > 0ULL && wash_loses);
+    int zero_inf = (g_bench.total_minted == genesis_supply && g_bench.total_bonus_minted == 0ULL && diff == 0 && max_100_recv >= 115ULL && dem_col > 0ULL && wash_loses && sybil_immune);
 
-    char buf[640];
+    char buf[700];
     snprintf(
         buf, sizeof(buf),
         "{\"ok\":%s,\"tps\":%.0f,\"usPerTx\":%.2f,\"benchMs\":%.2f,\"cntvct\":%u,"
-        "\"relayBlocked\":%d,\"washBlocked\":%u,\"washLoses\":%s,\"replayCaught\":%d,\"fraudOk\":%s,"
+        "\"relayBlocked\":%d,\"washBlocked\":%u,\"washLoses\":%s,\"sybilImmune\":%s,\"sybilBonus\":%llu,"
+        "\"replayCaught\":%d,\"fraudOk\":%s,"
         "\"zeroInflationOk\":%s,\"sample100ToRecv\":%llu,\"demurrage\":%llu,\"friction\":%llu,\"poolBonuses\":%llu,"
         "\"auditOk\":%s,\"diff\":%lld,\"merkleRoot\":\"%.20s\"}",
         (audit_rc == 0 && relay_blocked == 10 && fraud_ok && zero_inf && ok_5k == 5000u) ? "true" : "false",
         tps, us_tx, bench_ms, cntvct_used,
-        relay_blocked, wash_blocked, wash_loses ? "true" : "false", replay_caught,
+        relay_blocked, wash_blocked, wash_loses ? "true" : "false",
+        sybil_immune ? "true" : "false", (unsigned long long)sybil_bonus,
+        replay_caught,
         fraud_ok ? "true" : "false",
         zero_inf ? "true" : "false",
         (unsigned long long)max_100_recv,

@@ -46,6 +46,7 @@ typedef struct {
     uint32_t wallet_id;
     uint32_t active;
     uint32_t frozen;
+    uint32_t is_verified_merchant; /* 1 = Verified Physical Merchant/Booth (Anti-Sybil 1-way bonus) */
     uint32_t last_voucher_counter;
     uint64_t balance_units;
     GsCoinFlowState flow;
@@ -88,6 +89,7 @@ void gs_hex32(const uint8_t in[32], char out[65]);
 
 void gs_ledger_init(GsFlowLedger *lg, const uint8_t secret_key[32], double max_relay_excess_ns);
 int32_t gs_ledger_mint(GsFlowLedger *lg, uint32_t to_wallet, uint64_t amount_units, uint64_t now_ns);
+int32_t gs_ledger_set_merchant(GsFlowLedger *lg, uint32_t wallet_id, uint32_t is_merchant);
 int32_t gs_ledger_fund_pool(GsFlowLedger *lg, uint64_t amount_units, uint64_t target_units);
 uint64_t gs_ledger_apply_demurrage(GsFlowLedger *lg, uint32_t rate_bps);
 double gs_ledger_pool_governor(const GsFlowLedger *lg);

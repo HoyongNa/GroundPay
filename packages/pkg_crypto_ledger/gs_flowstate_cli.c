@@ -18,6 +18,9 @@ int main(int argc, char **argv) {
         for (uint32_t w = 1u; w <= 50u; ++w) {
             gs_ledger_mint(&g_ledger, w, 100000ULL, t_base + w * 1000ULL);
         }
+        /* Mark wallets 40..50 & 10..19 as Verified Physical Merchants (consumers 1..9 & 20..39) */
+        for (uint32_t m = 10u; m <= 19u; ++m) gs_ledger_set_merchant(&g_ledger, m, 1u);
+        for (uint32_t m = 40u; m <= 50u; ++m) gs_ledger_set_merchant(&g_ledger, m, 1u);
         gs_ledger_fund_pool(&g_ledger, 100000ULL, 100000ULL);
         uint64_t genesis_supply = g_ledger.total_minted;
 
@@ -73,7 +76,20 @@ int main(int argc, char **argv) {
         /* 6. Idle Demurrage Recirculation (1.5% -> Conservation Pool P, Delta M === 0!) */
         uint64_t dem_collected = gs_ledger_apply_demurrage(&g_ledger, 150u);
 
-        /* 7. High-Throughput 5,000 TX Native C11 0-GC Benchmark */
+        /* 7. Anti-Sybil 10-Account Ring Cycle Attack (W21->W22->...->W30->W21): MUST extract 0 bonus! */
+        uint64_t sybil_bonus_sum = 0ULL;
+        for (uint32_t s = 0u; s < 10u; ++s) {
+            uint32_t sw = 21u + s;
+            uint32_t dw = 21u + ((s + 1u) % 10u);
+            g_ledger.wallets[sw].flow.state_x = 2.5; /* Even with maxed state_x! */
+            GsTxReceipt sr = gs_ledger_commit_tx(&g_ledger, sw, dw, 100ULL, GS_ACT_SERVICE,
+                (uint64_t)(77000u + s), t_base + 150000000000ULL + (uint64_t)s * 500000000ULL,
+                (uint32_t)clean_rtt, 1, 0, 0u);
+            sybil_bonus_sum += sr.frame.bonus_units;
+        }
+        int sybil_ring_immune = (sybil_bonus_sum == 0ULL);
+
+        /* 8. High-Throughput 5,000 TX Native C11 0-GC Benchmark */
         uint64_t b0 = gs_read_hw_clock_ns();
         uint32_t ok_5k = 0u;
         for (uint32_t i = 0u; i < 5000u; ++i) {
@@ -97,12 +113,13 @@ int main(int argc, char **argv) {
         uint64_t a1 = gs_read_hw_clock_ns();
         char mhex[65];
         gs_hex32(mroot, mhex);
-        int zero_inflation_ok = (g_ledger.total_minted == genesis_supply && g_ledger.total_bonus_minted == 0ULL && de_diff == 0 && sample_recv_max >= 115ULL && dem_collected > 0ULL && wash_loses_money);
+        int zero_inflation_ok = (g_ledger.total_minted == genesis_supply && g_ledger.total_bonus_minted == 0ULL && de_diff == 0 && sample_recv_max >= 115ULL && dem_collected > 0ULL && wash_loses_money && sybil_ring_immune);
 
         printf(
             "{\"ok\":%s,\"frameBytes\":%zu,\"cntvctHwClock\":%u,\"cleanNfcRttUs\":%.1f,"
             "\"relayBlocked\":%d,\"relayTotal\":10,"
             "\"washStartX\":%.3f,\"washEndX\":%.3f,\"washBlocked\":%u,\"washLosesMoney\":%s,"
+            "\"sybilRingImmune\":%s,\"sybilRingBonus\":%llu,"
             "\"idempotentOk\":%s,\"replayCaught\":%d,"
             "\"fraudSlashedOk\":%s,\"fraudSlashedCount\":%u,"
             "\"zeroInflationOk\":%s,\"inflationMinted\":%llu,\"sample100ToRecv\":%llu,"
@@ -116,6 +133,7 @@ int main(int argc, char **argv) {
             (double)clean_rtt / 1000.0,
             relay_blocked,
             wash_x_start, wash_x_end, wash_blocked, wash_loses_money ? "true" : "false",
+            sybil_ring_immune ? "true" : "false", (unsigned long long)sybil_bonus_sum,
             idempotent_ok ? "true" : "false", replay_caught,
             fraud_slashed_ok ? "true" : "false", g_ledger.fraud_slashed_count,
             zero_inflation_ok ? "true" : "false",

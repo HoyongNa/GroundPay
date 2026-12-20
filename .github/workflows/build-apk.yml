@@ -62,17 +62,17 @@ jobs:
           ANDROID_HOME: /usr/local/lib/android/sdk
         run: |
           gradle assembleRelease --no-daemon --stacktrace
-          cp app/build/outputs/apk/release/app-release.apk GroundPay-v1.1.0-zero-inflation.apk
-          ls -lh GroundPay-v1.1.0-zero-inflation.apk
+          cp app/build/outputs/apk/release/app-release.apk GroundPay-v1.2.0-hw-tee-ecdsa.apk
+          ls -lh GroundPay-v1.2.0-hw-tee-ecdsa.apk
 
       - name: Publish Signed APK to GitHub Release (latest)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if gh release view latest >/dev/null 2>&1; then
-            gh release upload latest GroundPay-v1.1.0-zero-inflation.apk --clobber
+            gh release upload latest GroundPay-v1.2.0-hw-tee-ecdsa.apk --clobber
           else
-            gh release create latest GroundPay-v1.1.0-zero-inflation.apk \
-              --title "GroundPay v1.1.0 — Zero-Inflation 100->120 Conservation Engine + NFC + P2P" \
-              --notes "Zero-Inflation Conservation Pool (100 -> up to 120 with Delta M = 0) + Silvio Gesell Demurrage + 5% Anti-Wash Friction + Pool Governor + Dual-Mode NFC + LAN UDP:9840 P2P Gossip."
+            gh release create latest GroundPay-v1.2.0-hw-tee-ecdsa.apk \
+              --title "GroundPay v1.2.0 — StrongBox/TEE ECDSA + 2-Way NFC + Anti-Sybil Zero-Inflation" \
+              --notes "Hardware StrongBox/TEE ECDSA P-256 non-extractable keys + 2-Way Hancke-Kuhn Challenge-Response NFC Distance Bounding + Anti-Sybil Merchant-One-Way Zero-Inflation Conservation Engine (100->120, Delta M=0)."
           fi

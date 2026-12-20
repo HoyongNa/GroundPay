@@ -1,8 +1,8 @@
-# GroundPay SSOT v1.1 (Julia 0-GC) — Zero-Inflation State-Space Conservation Money
+# GroundPay SSOT v1.2 (Julia 0-GC) — Anti-Sybil Zero-Inflation State-Space Conservation Money
 # x(k+1) = clamp(exp(-lambda * dt_s) * x(k) + beta * novelty * rhythm_ok * u_k, 0, x_max)
 # Zero-Inflation Conservation Law: sum(wallets) + ConservationPool(P) == M_fixed (Delta M == 0)
-# Good spend (100 -> up to 120): Receiver gets amount + min(P, amount * 0.20 * tanh(x) * governor)
-# Wash/Speculate (100 -> 95): 5% friction fee flows back into ConservationPool(P)
+# Anti-Sybil Cycle Immunity: Pool bonus (+20%, 100->120) ONLY fires on Consumer -> Verified Merchant!
+# Any N-hop Sybil cycle among consumer accounts extracts EXACTLY 0 bonus.
 
 struct FlowStateOut
     x_next::Float64
@@ -19,6 +19,8 @@ end
     novelty::Float64,
     rhythm_ok::Float64,
     pool_governor::Float64,
+    to_verified_merchant::Bool,
+    from_is_merchant::Bool,
     lambda_decay::Float64,
     beta_gain::Float64,
     x_max::Float64,
@@ -33,6 +35,7 @@ end
     x_next = raw < 0.0 ? 0.0 : (raw > x_max ? x_max : raw)
     is_wash = (nov <= 0.01) || (u_clamped <= 0.01)
     friction = is_wash ? 0.05 : 0.0
-    bonus = (!is_wash && nov > 0.5 && u_clamped >= 0.70) ? (0.20 * tanh(x_next) * gov) : 0.0
+    one_way_ok = (!from_is_merchant) && to_verified_merchant
+    bonus = (!is_wash && one_way_ok && nov > 0.5 && u_clamped >= 0.70) ? (0.20 * tanh(x_next) * gov) : 0.0
     return FlowStateOut(x_next, bonus, friction, 1.0 + bonus - friction, decay)
 end

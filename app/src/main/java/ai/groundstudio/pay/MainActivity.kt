@@ -52,8 +52,10 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
     // UI References
     private lateinit var badgeNfc: TextView
     private lateinit var badgeP2p: TextView
+    private lateinit var badgeHwKey: TextView
     private lateinit var tabBtns: List<TextView>
     private lateinit var bodyContainer: LinearLayout
+    private var lastEcdsaBenchText = "버튼을 눌러 이 휴대폰의 StrongBox/TEE 보안칩에서 실제 ECDSA P-256 서명·검증 속도를 실측하세요."
 
     // Palette (Swiss-White CNC)
     private val cBg = Color.parseColor("#FFFFFF")
@@ -82,6 +84,8 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
         super.onCreate(savedInstanceState)
 
         GroundPayNative.nativeInit()
+        HardwareKeyVault.init(this)
+        voucherCounter = HardwareKeyVault.peekMonotonicCounter(this)
         nfcAdapter = NfcAdapter.getDefaultAdapter(this)
 
         val rawAndroidId = Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: "GPAY0001"
@@ -193,17 +197,50 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
                     selResp[selResp.size - 1] == 0x00.toByte()
 
                 if (isGroundPayPhone) {
+                    // 2-Way Hancke-Kuhn Challenge-Response Distance Bounding (CNTVCT_EL0 timed!)
+                    val challenge8 = HardwareKeyVault.nextChallenge8()
                     val t0 = GroundPayNative.nativeReadHwClockNs()
-                    val voucherResp = iso.transceive(GroundPayHceService.GET_VOUCHER_APDU)
+                    val chResp = iso.transceive(GroundPayHceService.buildChallengeApdu(challenge8))
                     val t1 = GroundPayNative.nativeReadHwClockNs()
                     val rttNs = (t1 - t0).coerceAtLeast(10_000L)
+
+                    val chOk = chResp.size == 10 &&
+                        chResp[8] == 0x90.toByte() && chResp[9] == 0x00.toByte()
+                    if (!chOk) {
+                        iso.close()
+                        return
+                    }
+
+                    // Step 3: Fetch 160B C11 GsFlowTxFrame
+                    val voucherResp = iso.transceive(GroundPayHceService.GET_VOUCHER_APDU)
+                    // Step 4: Fetch StrongBox/TEE ECDSA P-256 Signature over (frame160 || challenge8) + X.509 PubKey
+                    val sigResp = iso.transceive(GroundPayHceService.buildGetHwSigApdu(challenge8))
                     iso.close()
 
                     if (voucherResp.size >= 162 &&
-                        voucherResp[160] == 0x90.toByte() &&
-                        voucherResp[161] == 0x00.toByte()
+                        voucherResp[160] == 0x90.toByte() && voucherResp[161] == 0x00.toByte() &&
+                        sigResp.size > 100 &&
+                        sigResp[sigResp.size - 2] == 0x90.toByte() && sigResp[sigResp.size - 1] == 0x00.toByte()
                     ) {
                         val frame160 = voucherResp.copyOfRange(0, 160)
+                        val sigLen = sigResp[0].toInt() and 0xFF
+                        val derSig = sigResp.copyOfRange(1, 1 + sigLen)
+                        val pubX509 = sigResp.copyOfRange(1 + sigLen, sigResp.size - 2)
+                        val msg168 = ByteArray(168)
+                        System.arraycopy(frame160, 0, msg168, 0, 160)
+                        System.arraycopy(challenge8, 0, msg168, 160, 8)
+                        val ecdsaOk = HardwareKeyVault.verifyEcdsaSha256(pubX509, msg168, derSig)
+
+                        if (!ecdsaOk) {
+                            uiHandler.post {
+                                vibrateShort()
+                                lastReceiptOk = false
+                                lastReceiptText = "하드웨어 ECDSA P-256 비대칭 서명 검증 실패! 위조 단말 차단됨."
+                                renderActiveTab()
+                            }
+                            return
+                        }
+
                         val rc = JSONObject(GroundPayNative.nativeVerifyIncoming160(frame160, rttNs))
                         val st = rc.optInt("status", -9)
                         if (st == 0) {
@@ -214,15 +251,15 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
                             val rttMs = rttNs / 1e6
                             lastPhysicalNfcLog = String.format(
                                 Locale.US,
-                                "실물 Phone-to-Phone NFC 성공! RTT=%.2fms (CNTVCT_EL0) · 160B HMAC 검증",
+                                "2-Way NFC + ECDSA P-256 통과! RTT=%.2fms (CNTVCT_EL0) · 비대칭 하드웨어 서명 ✓",
                                 rttMs
                             )
                             lastReceiptOk = (st == 0)
                             lastReceiptText = if (st == 0) {
-                                "실물 폰투폰 NFC 결제 완료! 지갑${rc.optInt("from")} -> 부스${rc.optInt("to")} " +
-                                    "${rc.optLong("amount")}T (+보너스 ${rc.optLong("bonus")}T) · RTT=${"%.2f".format(rttMs)}ms"
+                                "실물 2-Way NFC + ECDSA 결제 완료!\n지갑${rc.optInt("from")} -${rc.optLong("amount")}T -> " +
+                                    "부스${rc.optInt("to")} +${rc.optLong("receiverNet")}T (보너스 +${rc.optLong("bonus")}T) · RTT=${"%.2f".format(rttMs)}ms"
                             } else {
-                                "실물 NFC 거절 (status=$st, RTT=${"%.2f".format(rttMs)}ms)"
+                                "실물 2-Way NFC 거절 (status=$st, RTT=${"%.2f".format(rttMs)}ms)"
                             }
                             refreshStateAndRender()
                         }
@@ -319,15 +356,15 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         titleCol.addView(TextView(this).apply {
-            text = "GroundPay v1.1 · Zero-Inflation"
+            text = "GroundPay v1.2 · StrongBox PoP"
             setTextColor(cInk)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18.5f)
             typeface = Typeface.DEFAULT_BOLD
         })
         titleCol.addView(TextView(this).apply {
-            text = "채굴 0% · 인플레이션 0% · 100원→120원 공동풀 · ARM64 C11"
+            text = "ECDSA P-256 보안칩 · 2-Way NFC · 인플레 0% · 시빌 면역"
             setTextColor(cMuted)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f)
         })
         titleRow.addView(titleCol)
 
@@ -367,6 +404,16 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
         badgeRow.addView(badgeNfc)
         badgeRow.addView(badgeP2p)
         header.addView(badgeRow)
+
+        badgeHwKey = makeBadge(
+            "${HardwareKeyVault.hwLevelLabel} · 키 ${HardwareKeyVault.keyFingerprintHex}",
+            cCard, cInk
+        ).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6) }
+        }
+        header.addView(badgeHwKey)
 
         // 3-Tab Segmented Bar
         val tabBar = LinearLayout(this).apply {
@@ -505,11 +552,19 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
         formCard.addView(makeLabel("보내는 지갑 → 받는 부스 / 상점", 12.5f, cMuted, true))
 
         val fromRow = makeChipRow(listOf(1 to "지갑1(나)", 2 to "지갑2(친구)"), selFrom) {
-            selFrom = it; syncHceVoucherConfig(); renderActiveTab()
+            selFrom = it
+            if (selFrom == selTo) selTo = 3
+            syncHceVoucherConfig()
+            renderActiveTab()
         }
         formCard.addView(fromRow)
 
-        val toRow = makeChipRow(listOf(3 to "부스3(간식)", 4 to "부스4(교재)", 5 to "로컬5(카페)"), selTo) {
+        val toChoices = if (selFrom == 1) {
+            listOf(3 to "부스3(상점✓)", 4 to "부스4(상점✓)", 5 to "로컬5(상점✓)", 2 to "지갑2(개인)")
+        } else {
+            listOf(3 to "부스3(상점✓)", 4 to "부스4(상점✓)", 5 to "로컬5(상점✓)", 1 to "지갑1(개인)")
+        }
+        val toRow = makeChipRow(toChoices, selTo) {
             selTo = it; syncHceVoucherConfig(); renderActiveTab()
         }
         formCard.addView(toRow)
@@ -592,6 +647,7 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
                 val bal = w.optLong("bal")
                 val x = w.optDouble("x")
                 val frozen = w.optBoolean("frozen")
+                val isMerchant = w.optBoolean("merchant", false)
                 val wash = w.optInt("wash")
                 val bonusPct = 20.0 * kotlin.math.tanh(x)
                 val row = LinearLayout(this).apply {
@@ -600,7 +656,9 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
                     setPadding(0, dp(8), 0, dp(4))
                 }
                 val left = TextView(this).apply {
-                    text = "${walletLabels[id] ?: "지갑$id"}" + if (frozen) " [동결/슬래싱]" else ""
+                    text = "${walletLabels[id] ?: "지갑$id"}" +
+                        (if (isMerchant) " [상점✓]" else " [개인]") +
+                        (if (frozen) " [동결]" else "")
                     setTextColor(if (frozen) cRed else cInk)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
                     typeface = Typeface.DEFAULT_BOLD
@@ -666,7 +724,38 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
         p2pCard.addView(pingBtn)
         bodyContainer.addView(p2pCard)
 
-        // 2. Hardware Clock & Merkle Root Card
+        // 2. Hardware Security Silicon (StrongBox/TEE ECDSA P-256) Card
+        val secCard = makeCard(cAccentBg, cAccent)
+        secCard.addView(makeLabel("하드웨어 보안칩 (${HardwareKeyVault.hwLevelLabel})", 13f, cAccent, true))
+        secCard.addView(makeLabel(
+            "• 추출 불가 하드웨어 개인키(secp256r1) 지문: ${HardwareKeyVault.keyFingerprintHex}\n" +
+                "• 영구 단조 바우처 카운터: #${HardwareKeyVault.peekMonotonicCounter(this)}\n" +
+                "• 2-Way NFC Challenge-Response(Hancke-Kuhn) + 비대칭 서명 검증 활성",
+            11.8f, cInk, false, topDp = 4
+        ))
+        val ecdsaBtn = makePillButton("실물 보안칩 ECDSA 서명·검증 속도 실측", cBg, cAccent, cAccent) {
+            Thread {
+                val (ok, signMs, verMs) = HardwareKeyVault.benchmarkHwEcdsa()
+                uiHandler.post {
+                    lastEcdsaBenchText = String.format(
+                        Locale.US,
+                        "하드웨어 ECDSA P-256 검증: %s | 서명 %.2f ms · 검증 %.2f ms (개인키 칩 외부 유출 0B)",
+                        if (ok) "PASS ✓" else "FAIL", signMs, verMs
+                    )
+                    renderActiveTab()
+                }
+            }.start()
+        }
+        ecdsaBtn.layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(8) }
+        secCard.addView(ecdsaBtn)
+        secCard.addView(makeLabel(lastEcdsaBenchText, 11.5f, cInk, false, topDp = 6).apply {
+            typeface = Typeface.MONOSPACE
+        })
+        bodyContainer.addView(secCard)
+
+        // 3. Hardware Clock & Merkle Root Card
         val hwCard = makeCard(cCard, cBorder)
         val hwNs = GroundPayNative.nativeReadHwClockNs()
         hwCard.addView(makeLabel("ARMv8 하드웨어 클럭 & 머클 원장 상태", 13f, cInk, true))
@@ -770,7 +859,7 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
     private fun runNormalPayment() {
         nonceSeq += 1
         val rttNs = GroundPayNative.nativeCaptureTapRttNs(0L)
-        val vc = if (isOfflineVoucher) voucherCounter++ else 0
+        val vc = if (isOfflineVoucher) HardwareKeyVault.nextMonotonicCounter(this).also { voucherCounter = it + 1 } else 0
         val rc = JSONObject(
             GroundPayNative.nativeCommitTx(
                 selFrom, selTo, selAmount, selAct, nonceSeq, rttNs, true, isOfflineVoucher, vc
@@ -779,7 +868,10 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
         val st = rc.optInt("status", -9)
         if (st == 0) {
             val frame = GroundPayNative.nativeGetLastFrame160()
-            if (frame.size == 160) gossipNode?.broadcastFrame160(frame)
+            if (frame.size == 160) {
+                HardwareKeyVault.signEcdsaSha256(frame)
+                gossipNode?.broadcastFrame160(frame)
+            }
             vibrateShort()
         }
         formatReceipt(rc, "NFC 톡! 결제 (${actNames[selAct]})")
@@ -843,9 +935,10 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
                     "1. 선한 100T -> 상대 %dT (인플레이션 0T: %s)\n" +
                     "2. 원격 릴레이 차단: %d / 10\n" +
                     "3. 자전거래 50연타: %d/50 차단 · 공격자 손해=%s (+%dT 환수)\n" +
-                    "4. 잠자는 돈 감가 환류: +%dT -> 공동풀 (보너스지급 %dT)\n" +
-                    "5. 10중 중복 방어: %d/9 · 이중지불 슬래싱: %s\n" +
-                    "6. 복식부기 보존 오차: %d T (Audit %s)\n" +
+                    "4. 시빌 10계정 원형공격: 보너스 %dT (면역=%s)\n" +
+                    "5. 잠자는 돈 감가 환류: +%dT -> 공동풀 (보너스지급 %dT)\n" +
+                    "6. 10중 중복 방어: %d/9 · 이중지불 슬래싱: %s\n" +
+                    "7. 복식부기 보존 오차: %d T (Audit %s)\n" +
                     "Merkle: %s...",
                 if (res.optBoolean("ok")) "ALL PASS ✓" else "FAIL",
                 res.optDouble("tps"),
@@ -858,6 +951,8 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
                 res.optInt("washBlocked"),
                 if (res.optBoolean("washLoses")) "YES ✓" else "NO",
                 res.optLong("friction"),
+                res.optLong("sybilBonus"),
+                if (res.optBoolean("sybilImmune")) "PASS ✓" else "FAIL",
                 res.optLong("demurrage"),
                 res.optLong("poolBonuses"),
                 res.optInt("replayCaught"),
@@ -889,10 +984,12 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
         val bon = rc.optLong("bonus")
         val fric = rc.optLong("friction")
         val recvNet = rc.optLong("receiverNet", amt + bon - fric)
+        val toMerchant = rc.optBoolean("toMerchant", true)
         val flowSummary = when {
             st != 0 -> "거래 미실행 (잔액 변동 0 T)"
             fric > 0L -> "나 -${amt} T -> 상대 +${recvNet} T + 공동풀 +${fric} T 환수 (자전거래 손해! ΔM=0)"
-            bon > 0L -> "나 -${amt} T + 공동풀 -${bon} T -> 상대 +${recvNet} T (인플레이션 0 T! ΔM=0)"
+            bon > 0L -> "나 -${amt} T + 공동풀 -${bon} T -> 인증상점 +${recvNet} T (인플레이션 0 T! ΔM=0)"
+            !toMerchant -> "나 -${amt} T -> 개인 +${recvNet} T (시빌 원형방어: 개인간 보너스 0 T · ΔM=0)"
             else -> "나 -${amt} T -> 상대 +${recvNet} T (1:1 일반이체 · ΔM=0)"
         }
         lastReceiptText = String.format(

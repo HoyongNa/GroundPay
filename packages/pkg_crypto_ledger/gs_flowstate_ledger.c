@@ -144,6 +144,12 @@ int32_t gs_ledger_mint(GsFlowLedger *lg, uint32_t to_wallet, uint64_t amount_uni
     return 0;
 }
 
+int32_t gs_ledger_set_merchant(GsFlowLedger *lg, uint32_t wallet_id, uint32_t is_merchant) {
+    if (wallet_id == 0u || wallet_id >= GS_MAX_WALLETS) return -1;
+    lg->wallets[wallet_id].is_verified_merchant = is_merchant ? 1u : 0u;
+    return 0;
+}
+
 int32_t gs_ledger_fund_pool(GsFlowLedger *lg, uint64_t amount_units, uint64_t target_units) {
     if (amount_units == 0ULL) return -1;
     lg->conservation_pool += amount_units;
@@ -255,7 +261,10 @@ GsTxReceipt gs_ledger_commit_tx(
         friction_units = (uint64_t)((double)amount_units * rc.flow.friction_ratio + 0.5);
         if (friction_units == 0ULL && amount_units > 1ULL) friction_units = 1ULL;
         if (friction_units >= amount_units) friction_units = amount_units - 1ULL;
-    } else if (rc.flow.bonus_ratio > 0.0 && dst != NULL && lg->conservation_pool > 0ULL) {
+    } else if (rc.flow.bonus_ratio > 0.0 && dst != NULL && lg->conservation_pool > 0ULL &&
+               src->is_verified_merchant == 0u && dst->is_verified_merchant == 1u) {
+        /* Anti-Sybil One-Way Rule: Pool bonus (+20%, 100->120) ONLY fires for Consumer -> Verified Merchant!
+         * Any N-account Sybil cycle among consumer wallets extracts strictly 0 bonus! */
         bonus_units = (uint64_t)((double)amount_units * rc.flow.bonus_ratio * gov + 0.5);
         if (bonus_units > lg->conservation_pool) bonus_units = lg->conservation_pool;
     }
