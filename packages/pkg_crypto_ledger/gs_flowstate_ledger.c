@@ -130,7 +130,7 @@ int32_t gs_ledger_mint(GsFlowLedger *lg, uint32_t to_wallet, uint64_t amount_uni
         GsFlowTxFrame *f = &lg->tx_log[lg->tx_count];
         memset(f, 0, sizeof(*f));
         f->magic = 0x47504159u;
-        f->version = 0x0100u;
+        f->version = 0x0110u;
         f->from_wallet = 0u;
         f->to_wallet = to_wallet;
         f->amount_units = amount_units;
@@ -142,6 +142,44 @@ int32_t gs_ledger_mint(GsFlowLedger *lg, uint32_t to_wallet, uint64_t amount_uni
         lg->tx_count++;
     }
     return 0;
+}
+
+int32_t gs_ledger_fund_pool(GsFlowLedger *lg, uint64_t amount_units, uint64_t target_units) {
+    if (amount_units == 0ULL) return -1;
+    lg->conservation_pool += amount_units;
+    lg->total_minted += amount_units;
+    lg->pool_target = (target_units > 0ULL) ? target_units : amount_units;
+    return 0;
+}
+
+double gs_ledger_pool_governor(const GsFlowLedger *lg) {
+    if (lg->conservation_pool == 0ULL) return 0.0;
+    if (lg->pool_target == 0ULL) return 1.0;
+    if (lg->conservation_pool >= lg->pool_target) return 1.0;
+    return (double)lg->conservation_pool / (double)lg->pool_target;
+}
+
+/* Silvio Gesell Freigeld Demurrage: idle wallets (low state_x) gently recirculate
+ * a small fraction into Conservation Pool P. Total supply M stays 100% FIXED! */
+uint64_t gs_ledger_apply_demurrage(GsFlowLedger *lg, uint32_t rate_bps) {
+    if (rate_bps == 0u || rate_bps > 1000u) return 0ULL;
+    uint64_t collected = 0ULL;
+    for (uint32_t i = 1u; i < GS_MAX_WALLETS; ++i) {
+        GsWallet *w = &lg->wallets[i];
+        if (!w->active || w->frozen || w->balance_units <= 20ULL) continue;
+        /* High-virtue active spenders (x >= 1.20) are exempt from idle decay! */
+        if (w->flow.state_x >= 1.20) continue;
+        uint64_t decay = (w->balance_units * (uint64_t)rate_bps) / 10000ULL;
+        if (decay == 0ULL) decay = 1ULL;
+        if (decay >= w->balance_units) decay = 0ULL;
+        if (decay > 0ULL) {
+            w->balance_units -= decay;
+            lg->conservation_pool += decay;
+            collected += decay;
+        }
+    }
+    lg->total_demurrage_collected += collected;
+    return collected;
 }
 
 GsTxReceipt gs_ledger_commit_tx(
@@ -192,7 +230,6 @@ GsTxReceipt gs_ledger_commit_tx(
     /* 3. Offline Cryptographic Voucher Monotonic Counter & Fraud-Proof Slasher */
     if (is_offline_voucher) {
         if (voucher_counter <= src->last_voucher_counter) {
-            /* Cryptographic Fraud Proof: Offline Double-Spend detected -> Slash state_x=0 & Freeze! */
             src->flow.state_x = 0.0;
             src->frozen = 1u;
             lg->fraud_slashed_count++;
@@ -208,29 +245,50 @@ GsTxReceipt gs_ledger_commit_tx(
         return rc;
     }
 
-    /* 5. State-Space Provenance Transition (x_{k+1} = exp(-lambda*dt)*x_k + beta*novelty*rhythm*u_k) */
+    /* 5. State-Space Provenance Transition + Zero-Inflation Pool Governor */
     rc.flow = gs_step_flowstate_coin(&src->flow, to_wallet, act_kind, hw_now_ns, is_nfc);
-    uint64_t bonus_units = (uint64_t)((double)amount_units * rc.flow.bonus_ratio + 0.5);
+    double gov = gs_ledger_pool_governor(lg);
+    uint64_t friction_units = 0ULL;
+    uint64_t bonus_units = 0ULL;
 
-    /* 6. Atomic Double-Entry Ledger Update: Base transfers 1:1; Provenance Bonus minted cleanly to double-entry total! */
+    if (rc.flow.friction_ratio > 0.0) {
+        friction_units = (uint64_t)((double)amount_units * rc.flow.friction_ratio + 0.5);
+        if (friction_units == 0ULL && amount_units > 1ULL) friction_units = 1ULL;
+        if (friction_units >= amount_units) friction_units = amount_units - 1ULL;
+    } else if (rc.flow.bonus_ratio > 0.0 && dst != NULL && lg->conservation_pool > 0ULL) {
+        bonus_units = (uint64_t)((double)amount_units * rc.flow.bonus_ratio * gov + 0.5);
+        if (bonus_units > lg->conservation_pool) bonus_units = lg->conservation_pool;
+    }
+
+    /* 6. ZERO-INFLATION Conservation Transfer (Delta M === 0 ALWAYS!):
+     *    - Good spend:  src(-100) + Pool(-bonus) -> dst(+(100 + bonus))  [up to 120!]
+     *    - Wash/Spam:   src(-100) -> dst(+95) + Pool(+5)                 [collusion loses!]
+     *    - Total money minted during transactions = 0 ALWAYS! */
     src->balance_units -= amount_units;
     if (dst) {
         dst->active = 1u;
-        dst->balance_units += amount_units;
-        if (bonus_units > 0ULL) {
-            /* Provenance bonus credited as cashback reward to virtuous spender (base 1.00 face stays 100% fungible!) */
-            src->balance_units += bonus_units;
-            lg->total_minted += bonus_units;
-            lg->total_bonus_minted += bonus_units;
+        uint64_t recv_net = amount_units - friction_units + bonus_units;
+        dst->balance_units += recv_net;
+        if (friction_units > 0ULL) {
+            lg->conservation_pool += friction_units;
+            lg->total_friction_collected += friction_units;
         }
+        if (bonus_units > 0ULL) {
+            lg->conservation_pool -= bonus_units;
+            lg->total_pool_bonuses_paid += bonus_units;
+        }
+        rc.receiver_net_units = recv_net;
     } else {
         lg->total_burned += amount_units;
+        rc.receiver_net_units = 0ULL;
     }
+    rc.friction_units = friction_units;
+    rc.governor_gain = gov;
 
     /* 7. Build Fixed 160-Byte Cryptographic Frame & Append to SHA-256 Hash Chain */
     GsFlowTxFrame *f = &rc.frame;
     f->magic = 0x47504159u;
-    f->version = 0x0100u;
+    f->version = 0x0110u;
     f->flags = (uint16_t)((is_nfc ? 1u : 0u) | (is_offline_voucher ? 2u : 0u));
     f->from_wallet = from_wallet;
     f->to_wallet = to_wallet;
@@ -256,14 +314,16 @@ GsTxReceipt gs_ledger_commit_tx(
 }
 
 int32_t gs_ledger_audit_chain(const GsFlowLedger *lg, int64_t *out_double_entry_diff) {
-    /* 1. Verify Double-Entry Accounting Invariant: total_minted == sum(balances) + total_burned */
+    /* 1. Verify Strict Zero-Inflation Conservation Law:
+     *    sum(all wallets) + conservation_pool + total_burned == total_minted
+     *    AND total_bonus_minted == 0 (0.000% inflation!) */
     uint64_t sum_bal = 0ULL;
     for (uint32_t i = 0u; i < GS_MAX_WALLETS; ++i) {
         sum_bal += lg->wallets[i].balance_units;
     }
-    int64_t diff = (int64_t)lg->total_minted - (int64_t)(sum_bal + lg->total_burned);
+    int64_t diff = (int64_t)lg->total_minted - (int64_t)(sum_bal + lg->conservation_pool + lg->total_burned);
     if (out_double_entry_diff) *out_double_entry_diff = diff;
-    if (diff != 0) return -1;
+    if (diff != 0 || lg->total_bonus_minted != 0ULL) return -1;
 
     /* 2. Verify Full SHA-256 Hash Chain + HMAC-SHA256 Auth Tags */
     uint8_t expect_prev[32];

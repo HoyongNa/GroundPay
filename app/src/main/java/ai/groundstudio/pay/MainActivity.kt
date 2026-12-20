@@ -37,8 +37,8 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
     private var activeTab = 0
     private var selFrom = 1
     private var selTo = 3
-    private var selAct = 1
-    private var selAmount = 20L
+    private var selAct = 3 // 봉사·기부 (default: immediate 100 -> ~119-120 T demo!)
+    private var selAmount = 100L
     private var isOfflineVoucher = false
     private var voucherCounter = 1
     private var nonceSeq = 1000L
@@ -69,7 +69,7 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
     private val cRedBg = Color.parseColor("#FEF2F2")
     private val cAmber = Color.parseColor("#D97706")
 
-    private val actNames = arrayOf("단순이동", "봉사·기부", "학습·암송", "로컬상점")
+    private val actNames = arrayOf("단순이동", "로컬상점", "학습·암송", "봉사·기부")
     private val walletLabels = mapOf(
         1 to "지갑1(나)",
         2 to "지갑2(친구)",
@@ -319,13 +319,13 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         titleCol.addView(TextView(this).apply {
-            text = "GroundPay · FlowState PoP"
+            text = "GroundPay v1.1 · Zero-Inflation"
             setTextColor(cInk)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
             typeface = Typeface.DEFAULT_BOLD
         })
         titleCol.addView(TextView(this).apply {
-            text = "채굴 0% · 중앙서버 0% · ARM64 C11 0-GC · 160B NFC"
+            text = "채굴 0% · 인플레이션 0% · 100원→120원 공동풀 · ARM64 C11"
             setTextColor(cMuted)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
         })
@@ -457,7 +457,40 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
     }
 
     private fun renderPayTab() {
-        // 1. Real Hardware NFC Card
+        // 1. Zero-Inflation Conservation Pool Card (Delta M === 0!)
+        val totalM = lastStateJson.optLong("totalMinted", 5000L)
+        val infM = lastStateJson.optLong("inflationMinted", 0L)
+        val poolP = lastStateJson.optLong("conservationPool", 1000L)
+        val govPct = lastStateJson.optDouble("governorPct", 100.0)
+        val demTot = lastStateJson.optLong("totalDemurrage", 0L)
+        val fricTot = lastStateJson.optLong("totalFriction", 0L)
+        val bonTot = lastStateJson.optLong("totalPoolBonus", 0L)
+        val max100 = 100 + (20.0 * govPct / 100.0).toInt()
+
+        val poolCard = makeCard(cGreenBg, cGreen)
+        poolCard.addView(makeLabel(
+            "인플레이션 0.00% 보존 법칙 (총통화량 ${totalM} T 고정 · 신규발행 ${infM} T)",
+            12.5f, cGreen, true
+        ))
+        poolCard.addView(makeLabel(
+            String.format(
+                Locale.US,
+                "공동 풀(P): %d T  |  Governor: %.0f%% (선한 100T -> 최대 %dT)\n" +
+                    "환류 합계: 감가(Demurrage) +%dT · 자전환수 +%dT · 보너스지급 -%dT",
+                poolP, govPct, max100, demTot, fricTot, bonTot
+            ),
+            11.5f, cInk, false, topDp = 4
+        ))
+        val demBtn = makePillButton("잠자는 돈 1.5% 감가 (Demurrage -> 공동 풀 환류)", cBg, cGreen, cGreen) {
+            runDemurrageCycle()
+        }
+        demBtn.layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(7) }
+        poolCard.addView(demBtn)
+        bodyContainer.addView(poolCard)
+
+        // 2. Real Hardware NFC Card
         val nfcCard = makeCard(cAccentBg, cAccent)
         nfcCard.addView(makeLabel("실물 NFC 톡! 센서 (HCE 카드 + 리더 동시 활성)", 13f, cAccent, true))
         nfcCard.addView(makeLabel(
@@ -467,7 +500,7 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
         nfcCard.addView(makeLabel(lastPhysicalNfcLog, 11.5f, cMuted, true, topDp = 6))
         bodyContainer.addView(nfcCard)
 
-        // 2. Payment Form Card
+        // 3. Payment Form Card
         val formCard = makeCard(cCard, cBorder)
         formCard.addView(makeLabel("보내는 지갑 → 받는 부스 / 상점", 12.5f, cMuted, true))
 
@@ -481,14 +514,14 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
         }
         formCard.addView(toRow)
 
-        formCard.addView(makeLabel("행위 입력 u_k (상태공간 모델 x_k 가중치)", 12.5f, cMuted, true, topDp = 10))
-        val actRow = makeChipRow(listOf(1 to "봉사·기부", 2 to "학습·암송", 3 to "로컬상점", 0 to "단순이동"), selAct) {
+        formCard.addView(makeLabel("행위 입력 u_k (선한 소비 -> 공동 풀에서 최대 +20% 매칭)", 12.5f, cMuted, true, topDp = 10))
+        val actRow = makeChipRow(listOf(3 to "봉사·기부", 2 to "학습·암송", 1 to "로컬상점", 0 to "단순이동"), selAct) {
             selAct = it; syncHceVoucherConfig(); renderActiveTab()
         }
         formCard.addView(actRow)
 
-        formCard.addView(makeLabel("결제 금액 (Base 1.00 보장 + 행위 보너스 최대 +25%)", 12.5f, cMuted, true, topDp = 10))
-        val amtRow = makeChipRow(listOf(10 to "10 T", 20 to "20 T", 50 to "50 T", 100 to "100 T"), selAmount.toInt()) {
+        formCard.addView(makeLabel("결제 금액 (나 -100T · 공동풀 -20T -> 상대 +120T)", 12.5f, cMuted, true, topDp = 10))
+        val amtRow = makeChipRow(listOf(20 to "20 T", 50 to "50 T", 100 to "100 T", 200 to "200 T"), selAmount.toInt()) {
             selAmount = it.toLong(); syncHceVoucherConfig(); renderActiveTab()
         }
         formCard.addView(amtRow)
@@ -560,7 +593,7 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
                 val x = w.optDouble("x")
                 val frozen = w.optBoolean("frozen")
                 val wash = w.optInt("wash")
-                val bonusPct = 25.0 * kotlin.math.tanh(x)
+                val bonusPct = 20.0 * kotlin.math.tanh(x)
                 val row = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
@@ -720,6 +753,20 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
         bodyContainer.addView(codeCard)
     }
 
+    private fun runDemurrageCycle() {
+        val res = JSONObject(GroundPayNative.nativeApplyDemurrage(150))
+        vibrateShort()
+        lastReceiptOk = true
+        lastReceiptText = String.format(
+            Locale.US,
+            "[잠자는 돈 1.5%% 감가 (Silvio Gesell Demurrage)]\n" +
+                "휴면 지갑에서 +%d T가 공동 풀(P)로 자동 환류되었습니다!\n" +
+                "현재 공동 풀: %d T (Governor %.0f%%) · 총통화량 변화: 0 T (인플레이션 0.00%%)",
+            res.optLong("collected"), res.optLong("conservationPool"), res.optDouble("governorPct")
+        )
+        refreshStateAndRender()
+    }
+
     private fun runNormalPayment() {
         nonceSeq += 1
         val rttNs = GroundPayNative.nativeCaptureTapRttNs(0L)
@@ -760,12 +807,12 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
             val rttNs = GroundPayNative.nativeCaptureTapRttNs(0L)
             lastRc = JSONObject(
                 GroundPayNative.nativeCommitTx(
-                    selFrom, selTo, 10L, 1, nonceSeq, rttNs, true, false, 0
+                    selFrom, selTo, 100L, 3, nonceSeq, rttNs, true, false, 0
                 )
             )
         }
         vibrateShort()
-        formatReceipt(lastRc, "동일 상대 자전거래 3연타 (Novelty 급감 확인)")
+        formatReceipt(lastRc, "동일 상대 자전거래 3연타 (5% 마찰 환수 -> 공격자 손해!)")
         refreshStateAndRender()
     }
 
@@ -793,19 +840,26 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
                 "판정: %s\n" +
                     "처리량: %,.0f TPS (%.2f µs/TX · 5,000건 %.2f ms)\n" +
                     "ARMv8 CNTVCT_EL0: %s\n" +
-                    "1. 원격 릴레이 차단: %d / 10\n" +
-                    "2. 자전거래 50연타 감쇠 차단: %d / 50\n" +
-                    "3. 10중 중복 전송 방어: %d / 9\n" +
-                    "4. 오프라인 이중지불 슬래싱: %s\n" +
-                    "5. 복식부기 불변량 오차: %d T (Audit %s)\n" +
+                    "1. 선한 100T -> 상대 %dT (인플레이션 0T: %s)\n" +
+                    "2. 원격 릴레이 차단: %d / 10\n" +
+                    "3. 자전거래 50연타: %d/50 차단 · 공격자 손해=%s (+%dT 환수)\n" +
+                    "4. 잠자는 돈 감가 환류: +%dT -> 공동풀 (보너스지급 %dT)\n" +
+                    "5. 10중 중복 방어: %d/9 · 이중지불 슬래싱: %s\n" +
+                    "6. 복식부기 보존 오차: %d T (Audit %s)\n" +
                     "Merkle: %s...",
                 if (res.optBoolean("ok")) "ALL PASS ✓" else "FAIL",
                 res.optDouble("tps"),
                 res.optDouble("usPerTx"),
                 res.optDouble("benchMs"),
                 if (res.optInt("cntvct") == 1) "직접 레지스터 ✓" else "MONOTONIC_RAW",
+                res.optLong("sample100ToRecv"),
+                if (res.optBoolean("zeroInflationOk")) "PASS ✓" else "FAIL",
                 res.optInt("relayBlocked"),
                 res.optInt("washBlocked"),
+                if (res.optBoolean("washLoses")) "YES ✓" else "NO",
+                res.optLong("friction"),
+                res.optLong("demurrage"),
+                res.optLong("poolBonuses"),
                 res.optInt("replayCaught"),
                 if (res.optBoolean("fraudOk")) "즉시 동결 ✓" else "FAIL",
                 res.optLong("diff"),
@@ -831,14 +885,22 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
             -5 -> "오프라인 이중지불 적발! 지갑 즉시 동결·슬래싱"
             else -> "거절 코드 $st"
         }
+        val amt = rc.optLong("amount")
+        val bon = rc.optLong("bonus")
+        val fric = rc.optLong("friction")
+        val recvNet = rc.optLong("receiverNet", amt + bon - fric)
+        val flowSummary = when {
+            st != 0 -> "거래 미실행 (잔액 변동 0 T)"
+            fric > 0L -> "나 -${amt} T -> 상대 +${recvNet} T + 공동풀 +${fric} T 환수 (자전거래 손해! ΔM=0)"
+            bon > 0L -> "나 -${amt} T + 공동풀 -${bon} T -> 상대 +${recvNet} T (인플레이션 0 T! ΔM=0)"
+            else -> "나 -${amt} T -> 상대 +${recvNet} T (1:1 일반이체 · ΔM=0)"
+        }
         lastReceiptText = String.format(
             Locale.US,
-            "[%s]\n결과: %s\n금액: %d T + 보너스 %d T (x=%.3f, 보너스 +%.1f%%, Novelty=%.2f)\nRTT: %.1f µs (초과 %.1f µs) · TxHash: %s",
-            title, statusMsg,
-            rc.optLong("amount"), rc.optLong("bonus"),
-            rc.optDouble("stateX"), rc.optDouble("bonusPct"), rc.optDouble("novelty"),
-            rc.optDouble("rttUs"), rc.optDouble("excessUs"),
-            rc.optString("txHash", "-")
+            "[%s]\n결과: %s\n자금흐름: %s\n상태 x=%.3f · Novelty=%.2f · RTT=%.1f µs · TxHash=%s",
+            title, statusMsg, flowSummary,
+            rc.optDouble("stateX"), rc.optDouble("novelty"),
+            rc.optDouble("rttUs"), rc.optString("txHash", "-")
         )
     }
 

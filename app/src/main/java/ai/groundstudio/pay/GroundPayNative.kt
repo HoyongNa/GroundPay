@@ -8,6 +8,7 @@ object GroundPayNative {
     @JvmStatic external fun nativeInit()
     @JvmStatic external fun nativeReadHwClockNs(): Long
     @JvmStatic external fun nativeCaptureTapRttNs(extraNs: Long): Long
+    @JvmStatic external fun nativeApplyDemurrage(rateBps: Int): String
     @JvmStatic external fun nativeCommitTx(
         fromId: Int,
         toId: Int,

@@ -23,12 +23,12 @@ typedef enum {
 /* Exactly 160-byte Fixed-Size NFC/Wire Payment Frame (Zero-Copy, 8-byte aligned) */
 typedef struct {
     uint32_t magic;              /* 0x47504159 ('GPAY')        [0..3] */
-    uint16_t version;            /* 0x0100                     [4..5] */
+    uint16_t version;            /* 0x0110 (v1.1 zero-infl.)   [4..5] */
     uint16_t flags;              /* bit0:nfc, bit1:offline     [6..7] */
     uint32_t from_wallet;        /* 0 = Treasury Mint          [8..11] */
     uint32_t to_wallet;          /* 0 = Burn/Redeem            [12..15] */
-    uint64_t amount_units;       /* Base 1.00 face units       [16..23] */
-    uint64_t bonus_units;        /* Provenance bonus units     [24..31] */
+    uint64_t amount_units;       /* Sender debit (e.g. 100)    [16..23] */
+    uint64_t bonus_units;        /* Pool P -> Receiver (+20)   [24..31] */
     uint64_t tx_nonce;           /* Unique idempotency nonce   [32..39] */
     uint64_t hw_monotonic_ns;    /* ARMv8 CNTVCT_EL0 ns        [40..47] */
     uint32_t rtt_ns;             /* Measured NFC RTT ns        [48..51] */
@@ -58,9 +58,14 @@ typedef struct {
     uint32_t nonce_head;
     uint32_t nonce_count;
     uint32_t tx_count;
-    uint64_t total_minted;
+    uint64_t total_minted;             /* Fixed Genesis M_fixed (NEVER inflated on tx!) */
     uint64_t total_burned;
-    uint64_t total_bonus_minted;
+    uint64_t total_bonus_minted;       /* Always 0 in v1.1 Zero-Inflation mode! */
+    uint64_t conservation_pool;        /* Shared Zero-Inflation Pool P */
+    uint64_t pool_target;              /* Pool Governor target P_target */
+    uint64_t total_demurrage_collected;/* Idle-wallet Demurrage -> Pool P */
+    uint64_t total_friction_collected; /* Anti-wash/speculation 5% fee -> Pool P */
+    uint64_t total_pool_bonuses_paid;  /* Pool P -> Virtuous receivers (100 -> 120) */
     uint32_t fraud_slashed_count;
     uint8_t  head_hash[32];
     uint8_t  secret_key[32];
@@ -72,6 +77,9 @@ typedef struct {
     GsFlowTxFrame frame;
     GsDistanceBoundOut dist;
     GsFlowStateStepOut flow;
+    uint64_t friction_units;
+    uint64_t receiver_net_units;
+    double governor_gain;
 } GsTxReceipt;
 
 void gs_sha256(const uint8_t *data, size_t len, uint8_t out[32]);
@@ -80,6 +88,10 @@ void gs_hex32(const uint8_t in[32], char out[65]);
 
 void gs_ledger_init(GsFlowLedger *lg, const uint8_t secret_key[32], double max_relay_excess_ns);
 int32_t gs_ledger_mint(GsFlowLedger *lg, uint32_t to_wallet, uint64_t amount_units, uint64_t now_ns);
+int32_t gs_ledger_fund_pool(GsFlowLedger *lg, uint64_t amount_units, uint64_t target_units);
+uint64_t gs_ledger_apply_demurrage(GsFlowLedger *lg, uint32_t rate_bps);
+double gs_ledger_pool_governor(const GsFlowLedger *lg);
+
 GsTxReceipt gs_ledger_commit_tx(
     GsFlowLedger *lg,
     uint32_t from_wallet,

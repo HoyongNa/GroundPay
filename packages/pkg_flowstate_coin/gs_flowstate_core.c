@@ -31,7 +31,7 @@ GsFlowStateStepOut gs_step_flowstate_coin(
     for (uint32_t i = 0u; i < n; ++i) {
         if (st->recent_peers[i] == counterparty_id) hits++;
     }
-    /* Strict wash-trading defense: 2+ hits in last 8 txs -> Novelty drops to 0.0! */
+    /* Strict wash-trading defense: 2+ hits in last 8 txs -> Novelty drops to 0.0 + 5% Friction! */
     double novelty = (hits == 0u) ? 1.0 : ((hits == 1u) ? 0.25 : 0.0);
     if (hits >= 2u) st->wash_blocked_count++;
 
@@ -52,7 +52,7 @@ GsFlowStateStepOut gs_step_flowstate_coin(
     double u_k = gs_activity_weight(act_kind) * attest_scale;
 
     /* 4. Exact Julia SSOT State-Space Transition: x(k+1) = clamp(exp(-lambda*dt)*x(k) + beta*nov*rhy*u, 0, 3.0) */
-    const double lambda_decay = 0.000015; /* ~12.8h half-life for gentle circulation incentive */
+    const double lambda_decay = 0.000015;
     const double beta_gain = 0.22;
     const double x_max = 3.0;
     double dt_clamped = (dt_sec < 0.0) ? 0.0 : ((dt_sec > 86400.0) ? 86400.0 : dt_sec);
@@ -67,10 +67,24 @@ GsFlowStateStepOut gs_step_flowstate_coin(
     st->peer_head = (st->peer_head + 1u) % GS_PEER_RING_CAP;
     if (st->peer_count < GS_PEER_RING_CAP) st->peer_count++;
 
-    double bonus = 0.25 * tanh(x_next);
+    /* 5. Zero-Inflation Directional Flow:
+     *    - Wash trading (hits >= 2) or speculation -> 5% friction fee goes INTO Conservation Pool P
+     *    - Genuine novel productive spending (Market/Learning/Service) -> up to +20% bonus FROM Pool P
+     *    - Plain transfer or repeat hit==1 -> neutral 1:1 (0% fee, 0% bonus) */
+    double friction = 0.0;
+    double bonus = 0.0;
+    if (hits >= 2u || act_kind == GS_ACT_SPECULATE || rhythm_ok < 0.5) {
+        friction = 0.05;
+        bonus = 0.0;
+    } else if (hits == 0u && act_kind != GS_ACT_TRANSFER) {
+        /* 0.20 * tanh(x_next): virtuous 100 -> up to 120 for receiver! */
+        bonus = 0.20 * tanh(x_next);
+    }
+
     out.x_next = x_next;
     out.bonus_ratio = bonus;
-    out.effective_mult = 1.0 + bonus;
+    out.friction_ratio = friction;
+    out.effective_mult = 1.0 + bonus - friction;
     out.novelty = novelty;
     out.rhythm_ok = rhythm_ok;
     return out;

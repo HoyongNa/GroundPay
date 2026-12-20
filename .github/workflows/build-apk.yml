@@ -62,17 +62,17 @@ jobs:
           ANDROID_HOME: /usr/local/lib/android/sdk
         run: |
           gradle assembleRelease --no-daemon --stacktrace
-          cp app/build/outputs/apk/release/app-release.apk GroundPay-v1.0.0-nfc-p2p.apk
-          ls -lh GroundPay-v1.0.0-nfc-p2p.apk
+          cp app/build/outputs/apk/release/app-release.apk GroundPay-v1.1.0-zero-inflation.apk
+          ls -lh GroundPay-v1.1.0-zero-inflation.apk
 
       - name: Publish Signed APK to GitHub Release (latest)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if gh release view latest >/dev/null 2>&1; then
-            gh release upload latest GroundPay-v1.0.0-nfc-p2p.apk --clobber
+            gh release upload latest GroundPay-v1.1.0-zero-inflation.apk --clobber
           else
-            gh release create latest GroundPay-v1.0.0-nfc-p2p.apk \
-              --title "GroundPay v1.0.0 — FlowState NFC + Zero-Mining P2P" \
-              --notes "ARM64 0-GC C11 Kernel (160B Fixed Frame, ARMv8 CNTVCT_EL0 Distance Bounding) + Dual-Mode NFC (HCE Card + Reader) + Zero-Mining LAN UDP:9840 P2P Gossip + Ethereum Base Sepolia L2 Merkle Anchor + R8 Signed Release APK."
+            gh release create latest GroundPay-v1.1.0-zero-inflation.apk \
+              --title "GroundPay v1.1.0 — Zero-Inflation 100->120 Conservation Engine + NFC + P2P" \
+              --notes "Zero-Inflation Conservation Pool (100 -> up to 120 with Delta M = 0) + Silvio Gesell Demurrage + 5% Anti-Wash Friction + Pool Governor + Dual-Mode NFC + LAN UDP:9840 P2P Gossip."
           fi
