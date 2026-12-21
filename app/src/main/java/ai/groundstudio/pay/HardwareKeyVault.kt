@@ -153,15 +153,29 @@ object HardwareKeyVault {
         }
     }
 
-    /** Self-test benchmark of real silicon ECDSA sign + verify latency in microseconds. */
-    fun benchmarkHwEcdsa(): Triple<Boolean, Double, Double> {
+    /** Self-test benchmark of real silicon ECDSA sign + verify + 1-bit tamper rejection. */
+    data class HwAuditResult(
+        val validSigOk: Boolean,
+        val tamperRejectedOk: Boolean,
+        val signMs: Double,
+        val verifyMs: Double
+    )
+
+    fun benchmarkAndTamperTest(): HwAuditResult {
         val sample = ByteArray(168).apply { secureRandom.nextBytes(this) }
         val t0 = GroundPayNative.nativeReadHwClockNs()
         val sig = signEcdsaSha256(sample)
         val t1 = GroundPayNative.nativeReadHwClockNs()
-        val ok = verifyEcdsaSha256(cachedPubX509, sample, sig)
+        val validOk = verifyEcdsaSha256(cachedPubX509, sample, sig)
         val t2 = GroundPayNative.nativeReadHwClockNs()
-        return Triple(ok, (t1 - t0) / 1e6, (t2 - t1) / 1e6)
+        val tampered = sample.copyOf().also { it[0] = (it[0].toInt() xor 0x01).toByte() }
+        val tamperRejected = validOk && !verifyEcdsaSha256(cachedPubX509, tampered, sig)
+        return HwAuditResult(validOk, tamperRejected, (t1 - t0) / 1e6, (t2 - t1) / 1e6)
+    }
+
+    fun benchmarkHwEcdsa(): Triple<Boolean, Double, Double> {
+        val r = benchmarkAndTamperTest()
+        return Triple(r.validSigOk && r.tamperRejectedOk, r.signMs, r.verifyMs)
     }
 
     @Synchronized

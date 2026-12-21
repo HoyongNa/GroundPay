@@ -57,22 +57,31 @@ jobs:
               -dname "CN=GroundPay, OU=FlowState, O=GroundStudio, L=Cheonan, C=KR"
           fi
 
-      - name: Build Signed R8 Release APK
+      - name: Build Signed R8 Release APK & Strict Size/Permission Gate
         env:
           ANDROID_HOME: /usr/local/lib/android/sdk
         run: |
           gradle assembleRelease --no-daemon --stacktrace
-          cp app/build/outputs/apk/release/app-release.apk GroundPay-v2.0.0-homeostatic-poc.apk
-          ls -lh GroundPay-v2.0.0-homeostatic-poc.apk
+          APK_NAME="GroundPay-v2.1.0-minimal.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$APK_NAME"
+          ls -lh "$APK_NAME"
+          BYTES=$(stat -c%s "$APK_NAME")
+          echo "Signed APK Size: $BYTES bytes"
+          test "$BYTES" -le 143360
+          AAPT2="$ANDROID_HOME/build-tools/35.0.0/aapt2"
+          PERMS=$("$AAPT2" dump permissions "$APK_NAME" | grep -c "uses-permission:" || true)
+          echo "Declared Permissions Count: $PERMS"
+          test "$PERMS" -le 2
 
       - name: Publish Signed APK to GitHub Release (latest)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          APK_NAME="GroundPay-v2.1.0-minimal.apk"
           if gh release view latest >/dev/null 2>&1; then
-            gh release upload latest GroundPay-v2.0.0-homeostatic-poc.apk --clobber
+            gh release upload latest "$APK_NAME" --clobber
           else
-            gh release create latest GroundPay-v2.0.0-homeostatic-poc.apk \
-              --title "GroundPay v2.0.0 — Homeostatic UBI + Ghost-Merchant Shield + Extreme Penalty 50%" \
-              --notes "3-Layer Zero-Inflation Money (Base 0% Decay + UBI + Long-Term Invest Exemption) + Proof-of-Commerce Ghost Paper-Company Detector + Asymmetric Extreme Penalty (up to 50% Slashing & UBI Revocation) + StrongBox/TEE ECDSA + 2-Way NFC."
+            gh release create latest "$APK_NAME" \
+              --title "GroundPay v2.1.0 — Minimal Offline NFC + Live 6-Gate Strict Audit" \
+              --notes "Ultra-minimal Swiss-White UX (Balance + Amount + Pay/Receive), hidden 6-gate real-silicon strict audit (StrongBox/TEE ECDSA + 1-bit tamper reject + 100k+ TPS C11 0-GC + 6 attack defenses), ecrecover Solidity proof."
           fi
