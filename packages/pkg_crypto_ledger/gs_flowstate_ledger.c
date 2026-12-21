@@ -147,6 +147,8 @@ void gs_ledger_init(GsFlowLedger *lg, const uint8_t secret_key[32], double max_r
     memset(lg, 0, sizeof(*lg));
     memcpy(lg->secret_key, secret_key, 32u);
     lg->b_free_threshold = 700ULL; /* Default exemption floor B_free (citizens <= 700 T pay 0 decay!) */
+    lg->remote_unknown_cap_units = 100ULL;
+    lg->escrow_delay_ns = 72ULL * GS_NS_PER_HOUR;
     gs_distance_bound_init(&lg->dist_bound, max_relay_excess_ns);
     for (uint32_t i = 0u; i < GS_MAX_WALLETS; ++i) {
         lg->wallets[i].wallet_id = i;
@@ -397,6 +399,7 @@ GsTxReceipt gs_ledger_commit_tx(
 
     if (dst) {
         dst->active = 1u;
+        if (is_nfc) dst->in_person_nfc_count++;
         uint64_t recv_net = amount_units - friction_units + bonus_units;
         dst->balance_units += recv_net;
         if (friction_units > 0ULL) {
@@ -443,14 +446,141 @@ GsTxReceipt gs_ledger_commit_tx(
     return rc;
 }
 
+/* Zero-Human-Trust 4-Axis Anti-Voice-Phishing (Sober-Self Timelock + Mule Escrow + Cascade Hold) */
+int32_t gs_ledger_request_cap_raise(
+    GsFlowLedger *lg, uint32_t wallet_id, uint64_t new_cap, uint64_t now_ns, uint32_t sensor_hazards
+) {
+    if (wallet_id == 0u || wallet_id >= GS_MAX_WALLETS || new_cap == 0ULL) return -1;
+    if (sensor_hazards != 0u) return GS_TX_ERR_SENSOR_LOCKED;
+    GsWallet *w = &lg->wallets[wallet_id];
+    w->pending_cap_raise = new_cap;
+    w->cap_raise_unlock_ns = now_ns + 72ULL * GS_NS_PER_HOUR;
+    return 0;
+}
+
+int32_t gs_ledger_apply_cap_raise(
+    GsFlowLedger *lg, uint32_t wallet_id, uint64_t now_ns, uint32_t sensor_hazards
+) {
+    if (wallet_id == 0u || wallet_id >= GS_MAX_WALLETS) return -1;
+    if (sensor_hazards != 0u) return GS_TX_ERR_SENSOR_LOCKED;
+    GsWallet *w = &lg->wallets[wallet_id];
+    if (w->pending_cap_raise == 0ULL) return -2;
+    if (now_ns < w->cap_raise_unlock_ns) return -3;
+    w->remote_daily_cap = w->pending_cap_raise;
+    w->pending_cap_raise = 0ULL;
+    w->cap_raise_unlock_ns = 0ULL;
+    return 0;
+}
+
+GsTxReceipt gs_ledger_send_remote_guarded(
+    GsFlowLedger *lg, uint32_t from_wallet, uint32_t to_wallet,
+    uint64_t amount_units, uint64_t tx_nonce, uint64_t hw_now_ns, uint32_t sensor_hazards
+) {
+    GsTxReceipt rc;
+    memset(&rc, 0, sizeof(rc));
+    if (from_wallet == 0u || from_wallet >= GS_MAX_WALLETS ||
+        to_wallet == 0u || to_wallet >= GS_MAX_WALLETS ||
+        from_wallet == to_wallet || amount_units == 0ULL) {
+        rc.status = GS_TX_ERR_BAD_WALLET;
+        return rc;
+    }
+    if (sensor_hazards != 0u) {
+        rc.status = GS_TX_ERR_SENSOR_LOCKED;
+        return rc;
+    }
+    GsWallet *src = &lg->wallets[from_wallet];
+    GsWallet *dst = &lg->wallets[to_wallet];
+    if (dst->is_verified_merchant && dst->in_person_nfc_count >= 3u && dst->mule_fraud_reports == 0u) {
+        return gs_ledger_commit_tx(lg, from_wallet, to_wallet, amount_units, GS_ACT_MARKET,
+                                   tx_nonce, hw_now_ns, 0u, 0, 0, 0u);
+    }
+    uint64_t cap = (src->remote_daily_cap > 0ULL) ? src->remote_daily_cap : lg->remote_unknown_cap_units;
+    if (cap > 0ULL && (src->remote_spent_window + amount_units) > cap) {
+        rc.status = GS_TX_ERR_VELOCITY_CAP;
+        return rc;
+    }
+    uint64_t spendable = src->ubi_units + src->balance_units;
+    if (spendable < amount_units) {
+        rc.status = GS_TX_ERR_INSUFFICIENT;
+        return rc;
+    }
+    if (lg->escrow_count >= GS_MAX_ESCROW) {
+        rc.status = GS_TX_ERR_BAD_WALLET;
+        return rc;
+    }
+    uint64_t from_ubi = (src->ubi_units >= amount_units) ? amount_units : src->ubi_units;
+    uint64_t from_base = amount_units - from_ubi;
+    src->ubi_units -= from_ubi;
+    src->balance_units -= from_base;
+    src->remote_spent_window += amount_units;
+
+    uint32_t eid = lg->escrow_count++;
+    GsEscrowSlot *es = &lg->escrows[eid];
+    es->escrow_id = eid;
+    es->state = (dst->mule_fraud_reports > 0u) ? GS_ESCROW_CASCADE_HELD : GS_ESCROW_ACTIVE;
+    es->from_wallet = from_wallet;
+    es->to_wallet = to_wallet;
+    es->amount_units = amount_units;
+    es->created_ns = hw_now_ns;
+    es->unlock_ns = hw_now_ns + lg->escrow_delay_ns;
+
+    rc.status = GS_TX_ESCROW_PENDING;
+    rc.escrow_id = eid;
+    rc.escrow_unlock_ns = es->unlock_ns;
+    rc.frame.amount_units = amount_units;
+    return rc;
+}
+
+int32_t gs_ledger_recall_escrow(GsFlowLedger *lg, uint32_t escrow_id, uint32_t caller_wallet, int32_t report_fraud) {
+    if (escrow_id >= lg->escrow_count) return -1;
+    GsEscrowSlot *es = &lg->escrows[escrow_id];
+    if (es->from_wallet != caller_wallet) return -2;
+    if (es->state != GS_ESCROW_ACTIVE && es->state != GS_ESCROW_CASCADE_HELD) return -3;
+    lg->wallets[es->from_wallet].balance_units += es->amount_units;
+    if (lg->wallets[es->from_wallet].remote_spent_window >= es->amount_units) {
+        lg->wallets[es->from_wallet].remote_spent_window -= es->amount_units;
+    }
+    es->state = GS_ESCROW_RECALLED;
+    lg->phishing_escrows_recalled++;
+    if (report_fraud) {
+        uint32_t mule = es->to_wallet;
+        lg->wallets[mule].mule_fraud_reports++;
+        for (uint32_t i = 0u; i < lg->escrow_count; ++i) {
+            GsEscrowSlot *other = &lg->escrows[i];
+            if (other->to_wallet == mule && other->state == GS_ESCROW_ACTIVE) {
+                other->state = GS_ESCROW_CASCADE_HELD;
+                lg->cascade_victims_protected++;
+            }
+        }
+    }
+    return 0;
+}
+
+int32_t gs_ledger_settle_escrow(GsFlowLedger *lg, uint32_t escrow_id, uint64_t now_ns) {
+    if (escrow_id >= lg->escrow_count) return -1;
+    GsEscrowSlot *es = &lg->escrows[escrow_id];
+    if (es->state != GS_ESCROW_ACTIVE) return -2;
+    if (now_ns < es->unlock_ns) return -3;
+    lg->wallets[es->to_wallet].active = 1u;
+    lg->wallets[es->to_wallet].balance_units += es->amount_units;
+    es->state = GS_ESCROW_SETTLED;
+    return 0;
+}
+
 int32_t gs_ledger_audit_chain(const GsFlowLedger *lg, int64_t *out_double_entry_diff) {
-    /* Strict Zero-Inflation Conservation Law across ALL 3 Layers + Pool:
-     * sum(base + ubi + long_invest) + conservation_pool + total_burned === total_minted! */
+    /* Strict Zero-Inflation Conservation Law across ALL 3 Layers + Escrow Vault + Pool:
+     * sum(base + ubi + long_invest) + sum(active_escrow) + conservation_pool + total_burned === total_minted! */
     uint64_t sum_bal = 0ULL;
     for (uint32_t i = 0u; i < GS_MAX_WALLETS; ++i) {
         sum_bal += lg->wallets[i].balance_units + lg->wallets[i].ubi_units + lg->wallets[i].long_invest_units;
     }
-    int64_t diff = (int64_t)lg->total_minted - (int64_t)(sum_bal + lg->conservation_pool + lg->total_burned);
+    uint64_t sum_escrow = 0ULL;
+    for (uint32_t i = 0u; i < lg->escrow_count; ++i) {
+        if (lg->escrows[i].state == GS_ESCROW_ACTIVE || lg->escrows[i].state == GS_ESCROW_CASCADE_HELD) {
+            sum_escrow += lg->escrows[i].amount_units;
+        }
+    }
+    int64_t diff = (int64_t)lg->total_minted - (int64_t)(sum_bal + sum_escrow + lg->conservation_pool + lg->total_burned);
     if (out_double_entry_diff) *out_double_entry_diff = diff;
     if (diff != 0 || lg->total_bonus_minted != 0ULL) return -1;
 

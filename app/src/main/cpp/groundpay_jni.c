@@ -454,21 +454,41 @@ Java_ai_groundstudio_pay_GroundPayNative_nativeRunChaosBench(JNIEnv *env, jclass
     double tps = (bench_ms > 0.0) ? ((double)ok_5k * 1000.0 / bench_ms) : 0.0;
     double us_tx = (ok_5k > 0u) ? ((double)(b1 - b0) / 1000.0 / (double)ok_5k) : 0.0;
 
+    /* Zero-Human-Trust 4-Axis Anti-Voice-Phishing Verification inside Chaos Bench */
+    uint64_t ph_t = t_base + 200000000000ULL;
+    GsTxReceipt ph_call = gs_ledger_send_remote_guarded(&g_bench, 1u, 55u, 50ULL, 910001ULL, ph_t, GS_SENSOR_IN_CALL);
+    GsTxReceipt ph_scr  = gs_ledger_send_remote_guarded(&g_bench, 1u, 55u, 50ULL, 910002ULL, ph_t + 100ULL, GS_SENSOR_SCREEN);
+    GsTxReceipt ph_cap  = gs_ledger_send_remote_guarded(&g_bench, 1u, 55u, 200ULL, 910003ULL, ph_t + 200ULL, 0u);
+    int32_t ph_req = gs_ledger_request_cap_raise(&g_bench, 1u, 300ULL, ph_t + 300ULL, 0u);
+    int32_t ph_early = gs_ledger_apply_cap_raise(&g_bench, 1u, ph_t + 10ULL * GS_NS_PER_HOUR, 0u);
+    uint64_t v1_before = g_bench.wallets[1].balance_units;
+    GsTxReceipt es1 = gs_ledger_send_remote_guarded(&g_bench, 1u, 55u, 60ULL, 910004ULL, ph_t + 400ULL, 0u);
+    GsTxReceipt es2 = gs_ledger_send_remote_guarded(&g_bench, 2u, 55u, 70ULL, 910005ULL, ph_t + 500ULL, 0u);
+    int32_t rec1 = gs_ledger_recall_escrow(&g_bench, es1.escrow_id, 1u, 1);
+    int32_t blk2 = gs_ledger_settle_escrow(&g_bench, es2.escrow_id, ph_t + 96ULL * GS_NS_PER_HOUR);
+    int phish_ok = (ph_call.status == GS_TX_ERR_SENSOR_LOCKED &&
+                    ph_scr.status == GS_TX_ERR_SENSOR_LOCKED &&
+                    ph_cap.status == GS_TX_ERR_VELOCITY_CAP &&
+                    ph_req == 0 && ph_early == -3 &&
+                    es1.status == GS_TX_ESCROW_PENDING && es2.status == GS_TX_ESCROW_PENDING &&
+                    rec1 == 0 && g_bench.wallets[1].balance_units == v1_before &&
+                    blk2 == -2 && g_bench.cascade_victims_protected >= 1u);
+
     int64_t diff = -999;
     int32_t audit_rc = gs_ledger_audit_chain(&g_bench, &diff);
     uint8_t mroot[32];
     gs_ledger_merkle_root(&g_bench, mroot);
     char mhex[65];
     gs_hex32(mroot, mhex);
-    int zero_inf = (g_bench.total_minted == genesis_supply && g_bench.total_bonus_minted == 0ULL && diff == 0 && max_100_recv >= 115ULL && dem_col > 0ULL && wash_loses && sybil_immune && ghost_ok && asym_ok);
+    int zero_inf = (g_bench.total_minted == genesis_supply && g_bench.total_bonus_minted == 0ULL && diff == 0 && max_100_recv >= 115ULL && dem_col > 0ULL && wash_loses && sybil_immune && ghost_ok && asym_ok && phish_ok);
 
-    char buf[768];
+    char buf[864];
     snprintf(
         buf, sizeof(buf),
         "{\"ok\":%s,\"tps\":%.0f,\"usPerTx\":%.2f,\"benchMs\":%.2f,\"cntvct\":%u,"
         "\"relayBlocked\":%d,\"washBlocked\":%u,\"washLoses\":%s,\"maxPen\":%u,"
         "\"ghostOk\":%s,\"asymUbiOk\":%s,\"sybilImmune\":%s,\"sybilBonus\":%llu,"
-        "\"replayCaught\":%d,\"fraudOk\":%s,"
+        "\"replayCaught\":%d,\"fraudOk\":%s,\"phishShieldOk\":%s,\"cascadeSaved\":%u,"
         "\"zeroInflationOk\":%s,\"sample100ToRecv\":%llu,\"demurrage\":%llu,\"friction\":%llu,\"poolBonuses\":%llu,"
         "\"auditOk\":%s,\"diff\":%lld,\"merkleRoot\":\"%.20s\"}",
         (audit_rc == 0 && relay_blocked == 10 && fraud_ok && zero_inf && ok_5k == 5000u) ? "true" : "false",
@@ -478,6 +498,8 @@ Java_ai_groundstudio_pay_GroundPayNative_nativeRunChaosBench(JNIEnv *env, jclass
         sybil_immune ? "true" : "false", (unsigned long long)sybil_bonus,
         replay_caught,
         fraud_ok ? "true" : "false",
+        phish_ok ? "true" : "false",
+        g_bench.cascade_victims_protected,
         zero_inf ? "true" : "false",
         (unsigned long long)max_100_recv,
         (unsigned long long)dem_col,

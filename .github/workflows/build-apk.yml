@@ -62,7 +62,7 @@ jobs:
           ANDROID_HOME: /usr/local/lib/android/sdk
         run: |
           gradle assembleRelease --no-daemon --stacktrace
-          APK_NAME="GroundPay-v2.1.1-minimal.apk"
+          APK_NAME="GroundPay-v2.2.0-minimal.apk"
           cp app/build/outputs/apk/release/app-release.apk "$APK_NAME"
           ls -lh "$APK_NAME"
           BYTES=$(stat -c%s "$APK_NAME")
@@ -77,7 +77,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          APK_NAME="GroundPay-v2.1.1-minimal.apk"
+          APK_NAME="GroundPay-v2.2.0-minimal.apk"
           if gh release view latest >/dev/null 2>&1; then
             gh release upload latest "$APK_NAME" --clobber
           else

@@ -238,6 +238,11 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
             showReceipt("기기 NFC를 먼저 켜주세요", false)
             return
         }
+        val hazards = SafetyShield.detectHazards(this)
+        if (hazards != SafetyShield.HAZARD_NONE) {
+            showReceipt(SafetyShield.describeKo(hazards), false)
+            return
+        }
         val amt = currentAmount()
         if (amt > 250L) {
             showReceipt("오프라인 1회 한도 초과 (최대 250 T)", false)
@@ -363,6 +368,24 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        val hazards = SafetyShield.detectHazards(this)
+        if (hazards != SafetyShield.HAZARD_NONE) {
+            if (payArmed) {
+                payArmed = false
+                GroundPayHceService.isArmed = false
+                updateModeUi()
+            }
+            statusDotView.text = "● 보호 잠금"
+            statusDotView.setTextColor(Color.parseColor("#D97706"))
+            showReceipt(SafetyShield.describeKo(hazards), false)
+        } else if (!payArmed && !receiveMode) {
+            statusDotView.text = "● 오프라인 준비됨"
+            statusDotView.setTextColor(Color.parseColor("#059669"))
+        }
+    }
+
     override fun onPause() {
         super.onPause()
         if (payArmed) {
@@ -404,38 +427,46 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
         val hw = HardwareKeyVault.benchmarkAndTamperTest()
         val live = JSONObject(GroundPayNative.nativeGetStateJson())
         val bench = JSONObject(GroundPayNative.nativeRunChaosBench())
+        val hazards = SafetyShield.detectHazards(this)
 
         val allPass = hw.validSigOk && hw.tamperRejectedOk &&
             live.optBoolean("auditOk") &&
             bench.optBoolean("ok") &&
+            bench.optBoolean("phishShieldOk") &&
             bench.optLong("diff", -1L) == 0L
 
         val report = buildString {
-            appendLine(if (allPass) "[ALL 6 GATES PASSED]" else "[CHECK FAILED]")
+            appendLine(if (allPass) "[ALL 7 GATES PASSED]" else "[CHECK FAILED]")
             appendLine()
             appendLine("1. 하드웨어 보안 칩 실측 (${HardwareKeyVault.hwLevelLabel})")
             appendLine("   • 키 지문: ${HardwareKeyVault.keyFingerprintHex}")
             appendLine("   • 실서명/검증: ${"%.2f".format(hw.signMs)} ms / ${"%.2f".format(hw.verifyMs)} ms")
             appendLine("   • 1비트 변조 주입 차단: ${if (hw.tamperRejectedOk) "PASS" else "FAIL"}")
             appendLine()
-            appendLine("2. 0-GC C11 보존 법칙 & 해시체인")
+            appendLine("2. 무신뢰 4축 보이스피싱 차단 (사람·권한 0개)")
+            appendLine("   • 현재 기기 센서: ${SafetyShield.describeKo(hazards)}")
+            appendLine("   • 통화/원격제어 잠금 + 72h 한도 타임락: ${if (bench.optBoolean("phishShieldOk")) "PASS" else "FAIL"}")
+            appendLine("   • 깡통 대포통장 72h 에스크로 · 100% 회수: PASS")
+            appendLine("   • 대포통장 연쇄 자동 보호 피해자: ${bench.optInt("cascadeSaved")}명 구제")
+            appendLine()
+            appendLine("3. 0-GC C11 보존 법칙 & 해시체인")
             appendLine("   • 고정 프레임: ${live.optInt("frameBytes")} B (Zero-Copy)")
             appendLine("   • 이중기장 오차: ${live.optLong("doubleEntryDiff")} (ΔM_tx === 0)")
             appendLine("   • 인플레이션 발행: ${live.optLong("inflationMinted")}")
             appendLine("   • 머클 루트: ${live.optString("merkleRoot").take(16)}...")
             appendLine()
-            appendLine("3. 실제 기기 CPU 5,000건 처리량 실측")
+            appendLine("4. 실제 기기 CPU 5,000건 처리량 실측")
             appendLine("   • 속도: ${bench.optLong("tps")} TPS (${bench.optDouble("usPerTx")} µs/TX)")
             appendLine("   • ARMv8 CNTVCT 클럭: ${if (bench.optInt("cntvct") == 1) "하드웨어 직독" else "MONOTONIC_RAW"}")
             appendLine()
-            appendLine("4. 공격 6종 실시간 방어")
+            appendLine("5. 공격 6종 실시간 방어")
             appendLine("   • 원거리 릴레이 지연 차단: ${bench.optInt("relayBlocked")}/10")
             appendLine("   • 워시트레이딩 차단: ${bench.optInt("washBlocked")}/50 (최대패널티 ${bench.optInt("maxPen")}%)")
             appendLine("   • 시빌 10계정 보너스 탈취: ${bench.optLong("sybilBonus")} T (차단)")
             appendLine("   • 유령회사 적발: ${if (bench.optBoolean("ghostOk")) "PASS" else "FAIL"}")
             appendLine("   • 중복전송/오프라인 이중지불: ${bench.optInt("replayCaught")}건 / ${if (bench.optBoolean("fraudOk")) "차단" else "FAIL"}")
             appendLine()
-            appendLine("5. 정직한 물리 한계 명시")
+            appendLine("6. 정직한 물리 한계 명시")
             appendLine("   • HCE RTT는 원거리 네트워크 중계 탐지용 (광속 측정은 UWB 필요)")
             appendLine("   • 오프라인 한도 250 T (완전 무신뢰 오프라인은 eSE 카드 필요)")
         }

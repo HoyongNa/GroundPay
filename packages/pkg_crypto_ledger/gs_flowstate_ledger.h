@@ -9,18 +9,43 @@
 #define GS_MAX_TX_LOG        8192u
 #define GS_NONCE_RING_CAP    1024u
 #define GS_BUYER_RING_CAP    8u
+#define GS_MAX_ESCROW        64u
+#define GS_NS_PER_HOUR       3600000000000ULL
+#define GS_SENSOR_IN_CALL    1u
+#define GS_SENSOR_SCREEN     2u
 
 typedef enum {
     GS_TX_OK                  = 0,
     GS_TX_IDEMPOTENT_REPLAY   = 1,
+    GS_TX_ESCROW_PENDING      = 2, /* 72h cooling-off vault (1-tap 100% recallable) */
     GS_TX_ERR_RELAY_ATTACK    = -1,
     GS_TX_ERR_INSUFFICIENT    = -2,
     GS_TX_ERR_WALLET_FROZEN   = -3,
     GS_TX_ERR_BAD_WALLET      = -4,
     GS_TX_ERR_FRAUD_DOUBLE    = -5,
     GS_TX_ERR_BAD_SIG         = -6,
-    GS_TX_ERR_GHOST_MERCHANT  = -7 /* Ghost / Paper-Company collusion caught & slashed! */
+    GS_TX_ERR_GHOST_MERCHANT  = -7, /* Ghost / Paper-Company collusion caught & slashed! */
+    GS_TX_ERR_SENSOR_LOCKED   = -8, /* Active voice call or screen-share/remote-control */
+    GS_TX_ERR_VELOCITY_CAP    = -9  /* Exceeds sober-self remote unknown daily cap */
 } GsTxStatus;
+
+typedef enum {
+    GS_ESCROW_EMPTY        = 0,
+    GS_ESCROW_ACTIVE       = 1,
+    GS_ESCROW_SETTLED      = 2,
+    GS_ESCROW_RECALLED     = 3,
+    GS_ESCROW_CASCADE_HELD = 4
+} GsEscrowState;
+
+typedef struct {
+    uint32_t escrow_id;
+    uint32_t state;
+    uint32_t from_wallet;
+    uint32_t to_wallet;
+    uint64_t amount_units;
+    uint64_t created_ns;
+    uint64_t unlock_ns;
+} GsEscrowSlot;
 
 /* Exactly 160-byte Fixed-Size NFC/Wire Payment Frame (Zero-Copy, 8-byte aligned) */
 typedef struct {
@@ -52,9 +77,15 @@ typedef struct {
     uint32_t is_ghost_flagged;     /* 1 = Caught as Paper-Company / Ghost Merchant */
     uint32_t malice_strikes;       /* Asymmetric Extreme Deterrence counter (0 for honest!) */
     uint32_t last_voucher_counter;
+    uint32_t in_person_nfc_count;
+    uint32_t mule_fraud_reports;
     uint64_t balance_units;        /* Base Earned Cash (0.00% decay <= B_free!) */
     uint64_t ubi_units;            /* UBI Circular Flow Layer (auto-recirc if idle) */
     uint64_t long_invest_units;    /* Long-Term Productive Capital (0.00% Spillway Exemption!) */
+    uint64_t remote_daily_cap;
+    uint64_t remote_spent_window;
+    uint64_t pending_cap_raise;
+    uint64_t cap_raise_unlock_ns;
     uint32_t recent_buyers[GS_BUYER_RING_CAP]; /* Proof-of-Commerce buyer diversity ring */
     uint32_t buyer_head;
     uint32_t buyer_count;
@@ -64,6 +95,12 @@ typedef struct {
 typedef struct {
     GsWallet wallets[GS_MAX_WALLETS];
     GsFlowTxFrame tx_log[GS_MAX_TX_LOG];
+    GsEscrowSlot escrows[GS_MAX_ESCROW];
+    uint32_t escrow_count;
+    uint64_t remote_unknown_cap_units;
+    uint64_t escrow_delay_ns;
+    uint32_t phishing_escrows_recalled;
+    uint32_t cascade_victims_protected;
     uint64_t nonce_ring[GS_NONCE_RING_CAP];
     uint32_t nonce_head;
     uint32_t nonce_count;
@@ -95,6 +132,8 @@ typedef struct {
     double governor_gain;
     uint32_t penalty_pct;
     int32_t ghost_detected;
+    uint32_t escrow_id;
+    uint64_t escrow_unlock_ns;
 } GsTxReceipt;
 
 void gs_sha256(const uint8_t *data, size_t len, uint8_t out[32]);
@@ -123,6 +162,15 @@ GsTxReceipt gs_ledger_commit_tx(
     int32_t is_offline_voucher,
     uint32_t voucher_counter
 );
+int32_t gs_ledger_request_cap_raise(GsFlowLedger *lg, uint32_t wallet_id, uint64_t new_cap, uint64_t now_ns, uint32_t sensor_hazards);
+int32_t gs_ledger_apply_cap_raise(GsFlowLedger *lg, uint32_t wallet_id, uint64_t now_ns, uint32_t sensor_hazards);
+GsTxReceipt gs_ledger_send_remote_guarded(
+    GsFlowLedger *lg, uint32_t from_wallet, uint32_t to_wallet,
+    uint64_t amount_units, uint64_t tx_nonce, uint64_t hw_now_ns, uint32_t sensor_hazards
+);
+int32_t gs_ledger_recall_escrow(GsFlowLedger *lg, uint32_t escrow_id, uint32_t caller_wallet, int32_t report_fraud);
+int32_t gs_ledger_settle_escrow(GsFlowLedger *lg, uint32_t escrow_id, uint64_t now_ns);
+
 int32_t gs_ledger_audit_chain(const GsFlowLedger *lg, int64_t *out_double_entry_diff);
 void gs_ledger_merkle_root(const GsFlowLedger *lg, uint8_t out_root[32]);
 
