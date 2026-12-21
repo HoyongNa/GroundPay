@@ -62,17 +62,17 @@ jobs:
           ANDROID_HOME: /usr/local/lib/android/sdk
         run: |
           gradle assembleRelease --no-daemon --stacktrace
-          cp app/build/outputs/apk/release/app-release.apk GroundPay-v1.2.0-hw-tee-ecdsa.apk
-          ls -lh GroundPay-v1.2.0-hw-tee-ecdsa.apk
+          cp app/build/outputs/apk/release/app-release.apk GroundPay-v2.0.0-homeostatic-poc.apk
+          ls -lh GroundPay-v2.0.0-homeostatic-poc.apk
 
       - name: Publish Signed APK to GitHub Release (latest)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if gh release view latest >/dev/null 2>&1; then
-            gh release upload latest GroundPay-v1.2.0-hw-tee-ecdsa.apk --clobber
+            gh release upload latest GroundPay-v2.0.0-homeostatic-poc.apk --clobber
           else
-            gh release create latest GroundPay-v1.2.0-hw-tee-ecdsa.apk \
-              --title "GroundPay v1.2.0 — StrongBox/TEE ECDSA + 2-Way NFC + Anti-Sybil Zero-Inflation" \
-              --notes "Hardware StrongBox/TEE ECDSA P-256 non-extractable keys + 2-Way Hancke-Kuhn Challenge-Response NFC Distance Bounding + Anti-Sybil Merchant-One-Way Zero-Inflation Conservation Engine (100->120, Delta M=0)."
+            gh release create latest GroundPay-v2.0.0-homeostatic-poc.apk \
+              --title "GroundPay v2.0.0 — Homeostatic UBI + Ghost-Merchant Shield + Extreme Penalty 50%" \
+              --notes "3-Layer Zero-Inflation Money (Base 0% Decay + UBI + Long-Term Invest Exemption) + Proof-of-Commerce Ghost Paper-Company Detector + Asymmetric Extreme Penalty (up to 50% Slashing & UBI Revocation) + StrongBox/TEE ECDSA + 2-Way NFC."
           fi

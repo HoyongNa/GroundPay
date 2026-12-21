@@ -9,6 +9,8 @@ object GroundPayNative {
     @JvmStatic external fun nativeReadHwClockNs(): Long
     @JvmStatic external fun nativeCaptureTapRttNs(extraNs: Long): Long
     @JvmStatic external fun nativeApplyDemurrage(rateBps: Int): String
+    @JvmStatic external fun nativeDistributeUbi(): String
+    @JvmStatic external fun nativeLockLongInvest(walletId: Int, amount: Long): String
     @JvmStatic external fun nativeCommitTx(
         fromId: Int,
         toId: Int,

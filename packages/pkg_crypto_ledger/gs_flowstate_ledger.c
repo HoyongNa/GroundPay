@@ -1,4 +1,5 @@
 #include "gs_flowstate_ledger.h"
+#include <math.h>
 #include <string.h>
 
 /* Pure C11 0-GC SHA-256 (FIPS 180-4) */
@@ -108,9 +109,44 @@ static void nonce_record(GsFlowLedger *lg, uint64_t nonce) {
     if (lg->nonce_count < GS_NONCE_RING_CAP) lg->nonce_count++;
 }
 
+/* Proof-of-Commerce Observer: detects Ghost/Paper-Company merchants!
+ * Real shops serve diverse customers; paper companies receive repeated hits from 1-2 insiders!
+ * Returns 1 if buyer concentration triggers Ghost-Merchant collusion alarm. */
+static int32_t check_and_record_merchant_buyer(GsWallet *dst, uint32_t buyer_id) {
+    uint32_t n = (dst->buyer_count < GS_BUYER_RING_CAP) ? dst->buyer_count : GS_BUYER_RING_CAP;
+    uint32_t same_hits = 0u;
+    for (uint32_t i = 0u; i < n; ++i) {
+        if (dst->recent_buyers[i] == buyer_id) same_hits++;
+    }
+    dst->recent_buyers[dst->buyer_head] = buyer_id;
+    dst->buyer_head = (dst->buyer_head + 1u) % GS_BUYER_RING_CAP;
+    if (dst->buyer_count < GS_BUYER_RING_CAP) dst->buyer_count++;
+
+    /* If >= 4 of recent 8 payments (50%+ HHI concentration) come from the EXACT SAME buyer,
+     * flag as Ghost / Paper-Company collusion! */
+    if (same_hits >= 3u) {
+        return 1;
+    }
+    return 0;
+}
+
+/* Asymmetric Extreme Penalty Curve (Nuclear Deterrence):
+ * - Honest citizens (strikes == 0): 0% penalty!
+ * - 1st-2nd strike (warning): 6% friction
+ * - 3rd+ strike (confirmed malicious intent): escalates exponentially up to 50% SLASHING! */
+static double calc_extreme_penalty_ratio(uint32_t strikes) {
+    if (strikes == 0u) return 0.0;
+    if (strikes <= 2u) return 0.06;
+    uint32_t k = strikes - 2u;
+    if (k > 6u) k = 6u;
+    double r = 0.15 * pow(1.45, (double)(k - 1u));
+    return (r > 0.50) ? 0.50 : r;
+}
+
 void gs_ledger_init(GsFlowLedger *lg, const uint8_t secret_key[32], double max_relay_excess_ns) {
     memset(lg, 0, sizeof(*lg));
     memcpy(lg->secret_key, secret_key, 32u);
+    lg->b_free_threshold = 700ULL; /* Default exemption floor B_free (citizens <= 700 T pay 0 decay!) */
     gs_distance_bound_init(&lg->dist_bound, max_relay_excess_ns);
     for (uint32_t i = 0u; i < GS_MAX_WALLETS; ++i) {
         lg->wallets[i].wallet_id = i;
@@ -130,7 +166,7 @@ int32_t gs_ledger_mint(GsFlowLedger *lg, uint32_t to_wallet, uint64_t amount_uni
         GsFlowTxFrame *f = &lg->tx_log[lg->tx_count];
         memset(f, 0, sizeof(*f));
         f->magic = 0x47504159u;
-        f->version = 0x0110u;
+        f->version = 0x0200u;
         f->from_wallet = 0u;
         f->to_wallet = to_wallet;
         f->amount_units = amount_units;
@@ -158,6 +194,19 @@ int32_t gs_ledger_fund_pool(GsFlowLedger *lg, uint64_t amount_units, uint64_t ta
     return 0;
 }
 
+/* Living Capital Exemption: lock excess cash into Long-Term Productive Investment (0% Spillway decay!) */
+int32_t gs_ledger_lock_long_invest(GsFlowLedger *lg, uint32_t wallet_id, uint64_t amount_units) {
+    if (wallet_id == 0u || wallet_id >= GS_MAX_WALLETS || amount_units == 0ULL) return -1;
+    GsWallet *w = &lg->wallets[wallet_id];
+    if (w->frozen || w->balance_units < amount_units) return -2;
+    w->balance_units -= amount_units;
+    w->long_invest_units += amount_units;
+    /* Productive long-term investment gently improves FlowState x */
+    double nx = w->flow.state_x + 0.15;
+    w->flow.state_x = (nx > 3.0) ? 3.0 : nx;
+    return 0;
+}
+
 double gs_ledger_pool_governor(const GsFlowLedger *lg) {
     if (lg->conservation_pool == 0ULL) return 0.0;
     if (lg->pool_target == 0ULL) return 1.0;
@@ -165,23 +214,69 @@ double gs_ledger_pool_governor(const GsFlowLedger *lg) {
     return (double)lg->conservation_pool / (double)lg->pool_target;
 }
 
-/* Silvio Gesell Freigeld Demurrage: idle wallets (low state_x) gently recirculate
- * a small fraction into Conservation Pool P. Total supply M stays 100% FIXED! */
+/* Zero-Inflation Monthly UBI Dividend:
+ * - Strictly funded from Conservation Pool P (Delta M === 0!)
+ * - Honest citizens (malice_strikes < 3, not frozen) receive equal 1/N UBI!
+ * - Malicious actors (malice_strikes >= 3 or frozen) have UBI REVOKED (0 T)! */
+uint64_t gs_ledger_distribute_ubi(GsFlowLedger *lg, uint32_t max_wallet_id) {
+    if (lg->conservation_pool < 20ULL) return 0ULL;
+    uint32_t limit = (max_wallet_id > 0u && max_wallet_id < GS_MAX_WALLETS) ? max_wallet_id : (GS_MAX_WALLETS - 1u);
+    uint32_t elig = 0u;
+    for (uint32_t i = 1u; i <= limit; ++i) {
+        GsWallet *w = &lg->wallets[i];
+        if (w->active && !w->frozen && !w->is_verified_merchant && w->malice_strikes < 3u) {
+            elig++;
+        }
+    }
+    if (elig == 0u) return 0ULL;
+    /* Keep 50% strategic airbag floor in Pool P; distribute up to 40% of pool */
+    uint64_t budget = (lg->conservation_pool * 35ULL) / 100ULL;
+    uint64_t per = budget / (uint64_t)elig;
+    if (per == 0ULL) return 0ULL;
+    uint64_t paid = 0ULL;
+    for (uint32_t i = 1u; i <= limit; ++i) {
+        GsWallet *w = &lg->wallets[i];
+        if (w->active && !w->frozen && !w->is_verified_merchant && w->malice_strikes < 3u) {
+            w->ubi_units += per;
+            paid += per;
+        }
+    }
+    lg->conservation_pool -= paid;
+    lg->total_ubi_distributed += paid;
+    return paid;
+}
+
+/* Zener Spillway (Maxwell-Overflow Law):
+ * - ALL ordinary wages/savings <= B_free have STRICTLY 0.00% decay!
+ * - ALL Long-Term Productive Investments (long_invest_units) have STRICTLY 0.00% decay!
+ * - ONLY EXCESS DEAD CASH above B_free (and idle unused UBI) gently overflows into Pool P! */
 uint64_t gs_ledger_apply_demurrage(GsFlowLedger *lg, uint32_t rate_bps) {
     if (rate_bps == 0u || rate_bps > 1000u) return 0ULL;
     uint64_t collected = 0ULL;
+    uint64_t b_free = lg->b_free_threshold;
     for (uint32_t i = 1u; i < GS_MAX_WALLETS; ++i) {
         GsWallet *w = &lg->wallets[i];
-        if (!w->active || w->frozen || w->balance_units <= 20ULL) continue;
-        /* High-virtue active spenders (x >= 1.20) are exempt from idle decay! */
-        if (w->flow.state_x >= 1.20) continue;
-        uint64_t decay = (w->balance_units * (uint64_t)rate_bps) / 10000ULL;
-        if (decay == 0ULL) decay = 1ULL;
-        if (decay >= w->balance_units) decay = 0ULL;
-        if (decay > 0ULL) {
-            w->balance_units -= decay;
-            lg->conservation_pool += decay;
-            collected += decay;
+        if (!w->active || w->frozen) continue;
+        /* 1. Unused UBI gentle recirculation (15% of idle UBI on low-activity wallets x < 1.2) */
+        if (w->ubi_units > 10ULL && w->flow.state_x < 1.20) {
+            uint64_t ud = (w->ubi_units * (uint64_t)rate_bps) / 10000ULL;
+            if (ud == 0ULL) ud = 1ULL;
+            if (ud < w->ubi_units) {
+                w->ubi_units -= ud;
+                lg->conservation_pool += ud;
+                collected += ud;
+            }
+        }
+        /* 2. Zener Spillway: ONLY excess dead cash above B_free (<= B_free pays EXACT 0!) */
+        if (w->balance_units > b_free && w->flow.state_x < 1.20) {
+            uint64_t excess = w->balance_units - b_free;
+            uint64_t spill = (excess * (uint64_t)rate_bps) / 10000ULL;
+            if (spill == 0ULL && excess >= 10ULL) spill = 1ULL;
+            if (spill > 0ULL && spill < w->balance_units) {
+                w->balance_units -= spill;
+                lg->conservation_pool += spill;
+                collected += spill;
+            }
         }
     }
     lg->total_demurrage_collected += collected;
@@ -211,17 +306,17 @@ GsTxReceipt gs_ledger_commit_tx(
     GsWallet *src = &lg->wallets[from_wallet];
     GsWallet *dst = (to_wallet > 0u) ? &lg->wallets[to_wallet] : NULL;
 
-    /* 1. Idempotency Guard: repeated tx_nonce -> safe no-op, NEVER double charges! */
+    /* 1. Idempotency Guard */
     if (tx_nonce != 0ULL && nonce_seen(lg, tx_nonce)) {
         rc.status = GS_TX_IDEMPOTENT_REPLAY;
         return rc;
     }
-    if (src->frozen) {
+    if (src->frozen || (dst != NULL && dst->frozen)) {
         rc.status = GS_TX_ERR_WALLET_FROZEN;
         return rc;
     }
 
-    /* 2. Nanosecond Hardware Clock Distance Bounding (Relay Attack Shield!) */
+    /* 2. Nanosecond Hardware Clock Distance Bounding */
     if (is_nfc) {
         rc.dist = gs_step_distance_bound(&lg->dist_bound, (double)measured_rtt_ns);
         if (!rc.dist.ok) {
@@ -233,11 +328,12 @@ GsTxReceipt gs_ledger_commit_tx(
         rc.dist.floor_ns = lg->dist_bound.floor_ns;
     }
 
-    /* 3. Offline Cryptographic Voucher Monotonic Counter & Fraud-Proof Slasher */
+    /* 3. Offline Voucher Monotonic Counter & Fraud-Proof Slasher */
     if (is_offline_voucher) {
         if (voucher_counter <= src->last_voucher_counter) {
             src->flow.state_x = 0.0;
             src->frozen = 1u;
+            src->malice_strikes += 5u;
             lg->fraud_slashed_count++;
             rc.status = GS_TX_ERR_FRAUD_DOUBLE;
             return rc;
@@ -245,35 +341,60 @@ GsTxReceipt gs_ledger_commit_tx(
         src->last_voucher_counter = voucher_counter;
     }
 
-    /* 4. Balance Check */
-    if (src->balance_units < amount_units) {
+    /* 4. Dual-Layer Balance Check (spend UBI layer first, then Base layer!) */
+    uint64_t total_spendable = src->ubi_units + src->balance_units;
+    if (total_spendable < amount_units) {
         rc.status = GS_TX_ERR_INSUFFICIENT;
         return rc;
     }
 
-    /* 5. State-Space Provenance Transition + Zero-Inflation Pool Governor */
+    /* 5. State-Space Transition + Proof-of-Commerce Ghost-Merchant Check + Extreme Deterrence */
     rc.flow = gs_step_flowstate_coin(&src->flow, to_wallet, act_kind, hw_now_ns, is_nfc);
     double gov = gs_ledger_pool_governor(lg);
     uint64_t friction_units = 0ULL;
     uint64_t bonus_units = 0ULL;
 
-    if (rc.flow.friction_ratio > 0.0) {
-        friction_units = (uint64_t)((double)amount_units * rc.flow.friction_ratio + 0.5);
+    int32_t ghost_alarm = 0;
+    if (dst != NULL && dst->is_verified_merchant) {
+        ghost_alarm = check_and_record_merchant_buyer(dst, from_wallet);
+    }
+
+    int32_t is_malicious = (rc.flow.friction_ratio > 0.0) || ghost_alarm;
+    if (is_malicious) {
+        src->malice_strikes++;
+        if (ghost_alarm && dst != NULL) {
+            dst->malice_strikes++;
+            dst->is_ghost_flagged = 1u;
+            lg->ghost_caught_count++;
+            rc.ghost_detected = 1;
+            if (dst->malice_strikes >= 3u) {
+                /* Revoke ghost paper-company merchant status & freeze collusion account! */
+                dst->is_verified_merchant = 0u;
+                dst->frozen = 1u;
+            }
+        }
+        double pen_ratio = calc_extreme_penalty_ratio(src->malice_strikes);
+        if (src->malice_strikes >= 3u) {
+            src->flow.state_x = 0.0; /* Slashed! */
+        }
+        friction_units = (uint64_t)((double)amount_units * pen_ratio + 0.5);
         if (friction_units == 0ULL && amount_units > 1ULL) friction_units = 1ULL;
         if (friction_units >= amount_units) friction_units = amount_units - 1ULL;
+        rc.penalty_pct = (uint32_t)(pen_ratio * 100.0 + 0.5);
     } else if (rc.flow.bonus_ratio > 0.0 && dst != NULL && lg->conservation_pool > 0ULL &&
-               src->is_verified_merchant == 0u && dst->is_verified_merchant == 1u) {
-        /* Anti-Sybil One-Way Rule: Pool bonus (+20%, 100->120) ONLY fires for Consumer -> Verified Merchant!
-         * Any N-account Sybil cycle among consumer wallets extracts strictly 0 bonus! */
+               src->is_verified_merchant == 0u && dst->is_verified_merchant == 1u &&
+               src->malice_strikes < 3u && dst->is_ghost_flagged == 0u) {
+        /* Anti-Sybil + Proof-of-Commerce One-Way Bonus: ONLY honest consumer -> real verified merchant! */
         bonus_units = (uint64_t)((double)amount_units * rc.flow.bonus_ratio * gov + 0.5);
         if (bonus_units > lg->conservation_pool) bonus_units = lg->conservation_pool;
     }
 
-    /* 6. ZERO-INFLATION Conservation Transfer (Delta M === 0 ALWAYS!):
-     *    - Good spend:  src(-100) + Pool(-bonus) -> dst(+(100 + bonus))  [up to 120!]
-     *    - Wash/Spam:   src(-100) -> dst(+95) + Pool(+5)                 [collusion loses!]
-     *    - Total money minted during transactions = 0 ALWAYS! */
-    src->balance_units -= amount_units;
+    /* 6. ZERO-INFLATION Dual-Layer Conservation Transfer (Delta M === 0 ALWAYS!) */
+    uint64_t from_ubi = (src->ubi_units >= amount_units) ? amount_units : src->ubi_units;
+    uint64_t from_base = amount_units - from_ubi;
+    src->ubi_units -= from_ubi;
+    src->balance_units -= from_base;
+
     if (dst) {
         dst->active = 1u;
         uint64_t recv_net = amount_units - friction_units + bonus_units;
@@ -297,7 +418,7 @@ GsTxReceipt gs_ledger_commit_tx(
     /* 7. Build Fixed 160-Byte Cryptographic Frame & Append to SHA-256 Hash Chain */
     GsFlowTxFrame *f = &rc.frame;
     f->magic = 0x47504159u;
-    f->version = 0x0110u;
+    f->version = 0x0200u;
     f->flags = (uint16_t)((is_nfc ? 1u : 0u) | (is_offline_voucher ? 2u : 0u));
     f->from_wallet = from_wallet;
     f->to_wallet = to_wallet;
@@ -318,23 +439,21 @@ GsTxReceipt gs_ledger_commit_tx(
     if (lg->tx_count < GS_MAX_TX_LOG) {
         lg->tx_log[lg->tx_count++] = *f;
     }
-    rc.status = GS_TX_OK;
+    rc.status = ghost_alarm ? GS_TX_ERR_GHOST_MERCHANT : GS_TX_OK;
     return rc;
 }
 
 int32_t gs_ledger_audit_chain(const GsFlowLedger *lg, int64_t *out_double_entry_diff) {
-    /* 1. Verify Strict Zero-Inflation Conservation Law:
-     *    sum(all wallets) + conservation_pool + total_burned == total_minted
-     *    AND total_bonus_minted == 0 (0.000% inflation!) */
+    /* Strict Zero-Inflation Conservation Law across ALL 3 Layers + Pool:
+     * sum(base + ubi + long_invest) + conservation_pool + total_burned === total_minted! */
     uint64_t sum_bal = 0ULL;
     for (uint32_t i = 0u; i < GS_MAX_WALLETS; ++i) {
-        sum_bal += lg->wallets[i].balance_units;
+        sum_bal += lg->wallets[i].balance_units + lg->wallets[i].ubi_units + lg->wallets[i].long_invest_units;
     }
     int64_t diff = (int64_t)lg->total_minted - (int64_t)(sum_bal + lg->conservation_pool + lg->total_burned);
     if (out_double_entry_diff) *out_double_entry_diff = diff;
     if (diff != 0 || lg->total_bonus_minted != 0ULL) return -1;
 
-    /* 2. Verify Full SHA-256 Hash Chain + HMAC-SHA256 Auth Tags */
     uint8_t expect_prev[32];
     const char *genesis = "GROUNDPAY-FLOWSTATE-GENESIS-V1";
     gs_sha256((const uint8_t *)genesis, strlen(genesis), expect_prev);

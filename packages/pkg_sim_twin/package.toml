@@ -1,0 +1,24 @@
+name = "pkg_sim_twin"
+title = "5,170만 대한민국 개방경제 FX·기준금리·코스피 디지털 트윈 (0-GC C11)"
+layer = "cpu"
+package_kind = "periodic"
+frequency_hz = 1
+language = "c11"
+
+[[functions]]
+name = "sub_sim_twin"
+file = "sim_ubi_365d.c"
+
+[[functions]]
+name = "run_korea_macro_twin"
+file = "sim_korea_51m.c"
+
+[[functions]]
+name = "pub_sim_twin"
+file = "sim_korea_open_fx.c"
+
+[[inputs]]
+channel = "/pay/ledger_block"
+
+[[outputs]]
+channel = "/pay/macro_report"

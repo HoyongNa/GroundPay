@@ -73,11 +73,12 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
 
     private val actNames = arrayOf("단순이동", "로컬상점", "학습·암송", "봉사·기부")
     private val walletLabels = mapOf(
-        1 to "지갑1(나)",
-        2 to "지갑2(친구)",
-        3 to "부스3(간식)",
-        4 to "부스4(교재)",
-        5 to "로컬5(카페)"
+        1 to "지갑1(서민·나)",
+        2 to "지갑2(자산가)",
+        3 to "부스3(동네빵집)",
+        4 to "부스4(서점·학원)",
+        5 to "로컬5(카페)",
+        6 to "유령6(페이퍼컴퍼니)"
     )
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -356,15 +357,15 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         titleCol.addView(TextView(this).apply {
-            text = "GroundPay v1.2 · StrongBox PoP"
+            text = "GroundPay v2.0 · Homeostatic PoC"
             setTextColor(cInk)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
             typeface = Typeface.DEFAULT_BOLD
         })
         titleCol.addView(TextView(this).apply {
-            text = "ECDSA P-256 보안칩 · 2-Way NFC · 인플레 0% · 시빌 면역"
+            text = "이중잔액 UBI · 극단페널티 50% · 유령회사 차단 · StrongBox"
             setTextColor(cMuted)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
         })
         titleRow.addView(titleCol)
 
@@ -420,7 +421,7 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
             orientation = LinearLayout.HORIZONTAL
             setPadding(dp(16), dp(4), dp(16), dp(8))
         }
-        val tabLabels = listOf("NFC 톡! 결제", "P2P 원장·실측", "이더리움 L2")
+        val tabLabels = listOf("결제·기본소득", "P2P·보안·실측", "금융지표·L2")
         tabBtns = tabLabels.mapIndexed { idx, label ->
             TextView(this).apply {
                 text = label
@@ -504,54 +505,58 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
     }
 
     private fun renderPayTab() {
-        // 1. Zero-Inflation Conservation Pool Card (Delta M === 0!)
-        val totalM = lastStateJson.optLong("totalMinted", 5000L)
+        // 1. Homeostatic Zero-Inflation + Dual-Layer UBI + Spillway Dashboard
+        val totalM = lastStateJson.optLong("totalMinted", 6000L)
         val infM = lastStateJson.optLong("inflationMinted", 0L)
-        val poolP = lastStateJson.optLong("conservationPool", 1000L)
+        val poolP = lastStateJson.optLong("conservationPool", 1200L)
+        val bFree = lastStateJson.optLong("bFree", 700L)
         val govPct = lastStateJson.optDouble("governorPct", 100.0)
         val demTot = lastStateJson.optLong("totalDemurrage", 0L)
         val fricTot = lastStateJson.optLong("totalFriction", 0L)
-        val bonTot = lastStateJson.optLong("totalPoolBonus", 0L)
+        val ubiTot = lastStateJson.optLong("totalUbi", 0L)
+        val ghostN = lastStateJson.optInt("ghostCaught", 0)
         val max100 = 100 + (20.0 * govPct / 100.0).toInt()
 
         val poolCard = makeCard(cGreenBg, cGreen)
         poolCard.addView(makeLabel(
-            "인플레이션 0.00% 보존 법칙 (총통화량 ${totalM} T 고정 · 신규발행 ${infM} T)",
-            12.5f, cGreen, true
+            "항상성 계기판 (총량 ${totalM}T 고정 · 인플레 ${infM}T · 서민면세 ≤${bFree}T)",
+            12.2f, cGreen, true
         ))
         poolCard.addView(makeLabel(
             String.format(
                 Locale.US,
-                "공동 풀(P): %d T  |  Governor: %.0f%% (선한 100T -> 최대 %dT)\n" +
-                    "환류 합계: 감가(Demurrage) +%dT · 자전환수 +%dT · 보너스지급 -%dT",
-                poolP, govPct, max100, demTot, fricTot, bonTot
+                "비상 에어백 풀(P): %dT (Governor %.0f%% · 100T->최대 %dT)\n" +
+                    "누적: 기본소득 +%dT · 여수로 +%dT · 악의몰수 +%dT · 유령적발 %d건",
+                poolP, govPct, max100, ubiTot, demTot, fricTot, ghostN
             ),
-            11.5f, cInk, false, topDp = 4
+            11.3f, cInk, false, topDp = 4
         ))
-        val demBtn = makePillButton("잠자는 돈 1.5% 감가 (Demurrage -> 공동 풀 환류)", cBg, cGreen, cGreen) {
-            runDemurrageCycle()
+
+        val dashBtns = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(8), 0, 0)
         }
-        demBtn.layoutParams = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(7) }
-        poolCard.addView(demBtn)
+        dashBtns.addView(makeCompactBtn("기본소득 배당", cBg, cGreen, cGreen, 0) { runUbiDistribution() })
+        dashBtns.addView(makeCompactBtn("장기투자 면제", cBg, cAccent, cAccent, 5) { runLongInvestLock() })
+        dashBtns.addView(makeCompactBtn("여수로(서민0원)", cBg, cInk, cBorder, 5) { runDemurrageCycle() })
+        poolCard.addView(dashBtns)
         bodyContainer.addView(poolCard)
 
         // 2. Real Hardware NFC Card
         val nfcCard = makeCard(cAccentBg, cAccent)
-        nfcCard.addView(makeLabel("실물 NFC 톡! 센서 (HCE 카드 + 리더 동시 활성)", 13f, cAccent, true))
+        nfcCard.addView(makeLabel("실물 2-Way NFC 톡! 센서 (StrongBox ECDSA + CNTVCT_EL0)", 12.5f, cAccent, true))
         nfcCard.addView(makeLabel(
-            "휴대폰 뒷면에 다른 GroundPay 폰 또는 아무 NFC 카드(교통카드·체크카드)를 '톡!' 대면 ARMv8 CNTVCT_EL0 나노초 RTT를 실측해 즉시 결제됩니다.",
-            12f, cInk, false, topDp = 4
+            "다른 GroundPay 폰 또는 아무 NFC 카드(교통카드)를 뒷면에 '톡!' 대면 나노초 거리제한과 하드웨어 서명을 실측해 결제합니다.",
+            11.5f, cInk, false, topDp = 3
         ))
-        nfcCard.addView(makeLabel(lastPhysicalNfcLog, 11.5f, cMuted, true, topDp = 6))
+        nfcCard.addView(makeLabel(lastPhysicalNfcLog, 11.2f, cMuted, true, topDp = 4))
         bodyContainer.addView(nfcCard)
 
         // 3. Payment Form Card
         val formCard = makeCard(cCard, cBorder)
         formCard.addView(makeLabel("보내는 지갑 → 받는 부스 / 상점", 12.5f, cMuted, true))
 
-        val fromRow = makeChipRow(listOf(1 to "지갑1(나)", 2 to "지갑2(친구)"), selFrom) {
+        val fromRow = makeChipRow(listOf(1 to "지갑1(서민·나)", 2 to "지갑2(자산가)"), selFrom) {
             selFrom = it
             if (selFrom == selTo) selTo = 3
             syncHceVoucherConfig()
@@ -560,22 +565,22 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
         formCard.addView(fromRow)
 
         val toChoices = if (selFrom == 1) {
-            listOf(3 to "부스3(상점✓)", 4 to "부스4(상점✓)", 5 to "로컬5(상점✓)", 2 to "지갑2(개인)")
+            listOf(3 to "빵집3✓", 4 to "서점4✓", 5 to "카페5✓", 6 to "유령6", 2 to "자산가2")
         } else {
-            listOf(3 to "부스3(상점✓)", 4 to "부스4(상점✓)", 5 to "로컬5(상점✓)", 1 to "지갑1(개인)")
+            listOf(3 to "빵집3✓", 4 to "서점4✓", 5 to "카페5✓", 6 to "유령6", 1 to "서민1")
         }
         val toRow = makeChipRow(toChoices, selTo) {
             selTo = it; syncHceVoucherConfig(); renderActiveTab()
         }
         formCard.addView(toRow)
 
-        formCard.addView(makeLabel("행위 입력 u_k (선한 소비 -> 공동 풀에서 최대 +20% 매칭)", 12.5f, cMuted, true, topDp = 10))
-        val actRow = makeChipRow(listOf(3 to "봉사·기부", 2 to "학습·암송", 1 to "로컬상점", 0 to "단순이동"), selAct) {
+        formCard.addView(makeLabel("행위 입력 u_k (선한 소비 -> 공동 풀에서 최대 +20% 매칭)", 12.2f, cMuted, true, topDp = 9))
+        val actRow = makeChipRow(listOf(3 to "봉사·기부", 2 to "학습·돌봄", 1 to "로컬상점", 0 to "단순송금"), selAct) {
             selAct = it; syncHceVoucherConfig(); renderActiveTab()
         }
         formCard.addView(actRow)
 
-        formCard.addView(makeLabel("결제 금액 (나 -100T · 공동풀 -20T -> 상대 +120T)", 12.5f, cMuted, true, topDp = 10))
+        formCard.addView(makeLabel("결제 금액 (기본소득 UBI 먼저 사용 -> 부족분은 Base 사용)", 12.2f, cMuted, true, topDp = 9))
         val amtRow = makeChipRow(listOf(20 to "20 T", 50 to "50 T", 100 to "100 T", 200 to "200 T"), selAmount.toInt()) {
             selAmount = it.toLong(); syncHceVoucherConfig(); renderActiveTab()
         }
@@ -584,10 +589,10 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
         // Offline toggle
         val offRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(10), 0, dp(8))
+            setPadding(0, dp(9), 0, dp(8))
         }
         val offToggle = makePillButton(
-            if (isOfflineVoucher) "오프라인 바우처 모드: ON (vc #$voucherCounter)" else "오프라인 바우처 모드: OFF",
+            if (isOfflineVoucher) "오프라인 바우처 모드: ON (영구 vc #$voucherCounter)" else "오프라인 바우처 모드: OFF",
             if (isOfflineVoucher) cGreenBg else cBg,
             if (isOfflineVoucher) cGreen else cMuted,
             if (isOfflineVoucher) cGreen else cBorder
@@ -602,41 +607,48 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
         val payBtn = TextView(this).apply {
             text = "NFC 톡! 즉시 결제 (${selAmount} T · 160B C11 + P2P 전파)"
             gravity = Gravity.CENTER
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(12), dp(14), dp(12), dp(14))
+            setPadding(dp(12), dp(13), dp(12), dp(13))
             styleChip(this, cInk, Color.WHITE, cInk)
             setOnClickListener { runNormalPayment() }
         }
         formCard.addView(payBtn)
 
-        // Security Attack Simulation Row
-        formCard.addView(makeLabel("실시간 보안 공격 방어 테스트 (C11 0-GC 커널 직결)", 11.5f, cMuted, true, topDp = 12))
-        val atkRow = LinearLayout(this).apply {
+        // Security & Chaebol Loophole Attack Simulators (2x2)
+        formCard.addView(makeLabel("대기업 편법 & 보안 공격 방어 테스트 (극단 페널티 최대 50%)", 11.5f, cMuted, true, topDp = 11))
+        val atkRow1 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, dp(6), 0, 0)
         }
-        atkRow.addView(makeAttackBtn("릴레이 +35ms", 0) { runRelayAttack() })
-        atkRow.addView(makeAttackBtn("자전거래 3연타", 6) { runWashAttack() })
-        atkRow.addView(makeAttackBtn("이중지불 슬래싱", 6) { runDoubleSpendAttack() })
-        formCard.addView(atkRow)
+        atkRow1.addView(makeAttackBtn("유령회사 편법공격", 0) { runGhostMerchantAttack() })
+        atkRow1.addView(makeAttackBtn("자전 극단페널티(50%)", 6) { runWashAttack() })
+        formCard.addView(atkRow1)
+
+        val atkRow2 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(6), 0, 0)
+        }
+        atkRow2.addView(makeAttackBtn("릴레이 +35ms", 0) { runRelayAttack() })
+        atkRow2.addView(makeAttackBtn("오프라인 이중지불", 6) { runDoubleSpendAttack() })
+        formCard.addView(atkRow2)
 
         bodyContainer.addView(formCard)
 
-        // 3. Receipt Card
+        // 4. Receipt Card
         val rcCard = makeCard(if (lastReceiptOk) cGreenBg else cRedBg, if (lastReceiptOk) cGreen else cRed)
-        rcCard.addView(makeLabel(if (lastReceiptOk) "최근 결제 / 검증 영수증" else "보안 방어 발동 (차단됨)", 12.5f, if (lastReceiptOk) cGreen else cRed, true))
-        rcCard.addView(makeLabel(lastReceiptText, 12.5f, cInk, false, topDp = 4))
+        rcCard.addView(makeLabel(if (lastReceiptOk) "최근 결제 / 정책 실행 영수증" else "보안·편법 극단 페널티 발동!", 12.5f, if (lastReceiptOk) cGreen else cRed, true))
+        rcCard.addView(makeLabel(lastReceiptText, 12f, cInk, false, topDp = 4))
         bodyContainer.addView(rcCard)
 
-        // 4. Live Wallets & State-Space x_k Card
+        // 5. Dual-Layer Live Wallets Card
         val wCard = makeCard(cBg, cBorder)
         val auditOk = lastStateJson.optBoolean("auditOk", true)
         val diff = lastStateJson.optLong("doubleEntryDiff", 0L)
         val txCount = lastStateJson.optInt("txCount", 0)
         wCard.addView(makeLabel(
-            "실시간 지갑 · 상태공간 x_k · 복식부기 ${if (auditOk && diff == 0L) "차이 0 T ✓" else "오차 $diff"} (총 ${txCount}건)",
-            12.5f, cInk, true
+            "3계층 지갑 현황 · 복식부기 ${if (auditOk && diff == 0L) "오차 0 T ✓" else "오차 $diff"} (총 ${txCount}건)",
+            12.3f, cInk, true
         ))
 
         val wallets = lastStateJson.optJSONArray("wallets")
@@ -645,33 +657,42 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
                 val w = wallets.getJSONObject(i)
                 val id = w.optInt("id")
                 val bal = w.optLong("bal")
+                val ubi = w.optLong("ubi")
+                val lInv = w.optLong("longInv")
                 val x = w.optDouble("x")
                 val frozen = w.optBoolean("frozen")
                 val isMerchant = w.optBoolean("merchant", false)
-                val wash = w.optInt("wash")
-                val bonusPct = 20.0 * kotlin.math.tanh(x)
-                val row = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    setPadding(0, dp(8), 0, dp(4))
+                val isGhost = w.optBoolean("ghost", false)
+                val strikes = w.optInt("strikes", 0)
+
+                val itemCol = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(0, dp(7), 0, dp(4))
                 }
-                val left = TextView(this).apply {
-                    text = "${walletLabels[id] ?: "지갑$id"}" +
-                        (if (isMerchant) " [상점✓]" else " [개인]") +
-                        (if (frozen) " [동결]" else "")
-                    setTextColor(if (frozen) cRed else cInk)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                val tag = buildString {
+                    if (isGhost) append(" [유령적발!]")
+                    else if (isMerchant) append(" [상점✓]")
+                    else append(" [개인]")
+                    if (frozen) append(" [동결]")
+                    if (strikes >= 3) append(" [UBI박탈·경고$strikes]")
+                    else if (strikes > 0) append(" [경고$strikes]")
+                }
+                itemCol.addView(TextView(this).apply {
+                    text = "${walletLabels[id] ?: "지갑$id"}$tag"
+                    setTextColor(if (frozen || isGhost || strikes >= 3) cRed else cInk)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.8f)
                     typeface = Typeface.DEFAULT_BOLD
-                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                }
-                val right = TextView(this).apply {
-                    text = String.format(Locale.US, "%d T  |  x=%.2f (+%.1f%%)%s", bal, x, bonusPct, if (wash > 0) " · 자전차단 $wash" else "")
-                    setTextColor(if (frozen) cRed else cMuted)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                }
-                row.addView(left)
-                row.addView(right)
-                wCard.addView(row)
+                })
+                itemCol.addView(TextView(this).apply {
+                    text = String.format(
+                        Locale.US,
+                        "Base %dT | UBI %dT | 장기투자(면제) %dT | x=%.2f",
+                        bal, ubi, lInv, x
+                    )
+                    setTextColor(if (frozen || strikes >= 3) cRed else cMuted)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                })
+                wCard.addView(itemCol)
             }
         }
         bodyContainer.addView(wCard)
@@ -791,6 +812,19 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
     }
 
     private fun renderL2AnchorTab() {
+        // 1. Finance Jargon Buster Card (PER / PBR / ROE / ROI)
+        val finCard = makeCard(cAccentBg, cAccent)
+        finCard.addView(makeLabel("금융 핵심 3대 지표 + ROI 완전 해독 (PBR = PER × ROE)", 13f, cAccent, true))
+        finCard.addView(makeLabel(
+            "• PER (본전 회수 기간): 주가 ÷ 주당순이익 -> PER 10 = 순이익으로 본전 뽑는 데 10년\n" +
+                "• PBR (청산가치 배수): 주가 ÷ 순자산 -> PBR 0.5 = 100억 자산 회사가 50억에 팔리는 중 (코리아 디스카운트!)\n" +
+                "• ROE (돈 굴리는 실력): 순이익 ÷ 자기자본 -> ROE 15% = 내 돈 100억으로 매년 15억 벌기\n" +
+                "• ROI (투자 수익률): (회수금 - 투자금) ÷ 투자금\n" +
+                "-> 우리 프로토콜은 실제 ROE/실물순환이 높은 장기투자만 여수로 0% 면제하여 유령회사·순환출자를 차단합니다!",
+            11.8f, cInk, false, topDp = 5
+        ))
+        bodyContainer.addView(finCard)
+
         val mroot = lastStateJson.optString("merkleRoot", "0".repeat(64))
         val txCount = lastStateJson.optInt("txCount", 0)
         val hwNs = GroundPayNative.nativeReadHwClockNs()
@@ -843,16 +877,62 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
     }
 
     private fun runDemurrageCycle() {
-        val res = JSONObject(GroundPayNative.nativeApplyDemurrage(150))
+        val res = JSONObject(GroundPayNative.nativeApplyDemurrage(300))
         vibrateShort()
         lastReceiptOk = true
         lastReceiptText = String.format(
             Locale.US,
-            "[잠자는 돈 1.5%% 감가 (Silvio Gesell Demurrage)]\n" +
-                "휴면 지갑에서 +%d T가 공동 풀(P)로 자동 환류되었습니다!\n" +
-                "현재 공동 풀: %d T (Governor %.0f%%) · 총통화량 변화: 0 T (인플레이션 0.00%%)",
-            res.optLong("collected"), res.optLong("conservationPool"), res.optDouble("governorPct")
+            "[댐 여수로 실행 (Zener Spillway 3%%)]\n" +
+                "서민 지갑1(≤700T) 감가: %d T (완전 보호!)\n" +
+                "자산가 초과 방치분에서 +%d T가 공동 풀(P)로 월류!\n" +
+                "현재 공동 풀: %d T · 인플레이션 0.00%%",
+            res.optLong("workerDecay"), res.optLong("collected"), res.optLong("conservationPool")
         )
+        refreshStateAndRender()
+    }
+
+    private fun runUbiDistribution() {
+        val res = JSONObject(GroundPayNative.nativeDistributeUbi())
+        vibrateShort()
+        lastReceiptOk = true
+        lastReceiptText = String.format(
+            Locale.US,
+            "[전국민 인플레이션 0%% 기본소득(UBI) 배당]\n" +
+                "공동 풀에서 총 %d T 배당 완료 (신규발행 0 T!)\n" +
+                "선량 지갑1 UBI=%d T | 지갑2 UBI=%d T (경고 3회 이상 악의자는 0 T 박탈!)\n" +
+                "남은 비상 에어백 풀: %d T",
+            res.optLong("paid"), res.optLong("w1Ubi"), res.optLong("w2Ubi"), res.optLong("conservationPool")
+        )
+        refreshStateAndRender()
+    }
+
+    private fun runLongInvestLock() {
+        val res = JSONObject(GroundPayNative.nativeLockLongInvest(2, 300L))
+        vibrateShort()
+        lastReceiptOk = res.optBoolean("ok", false)
+        lastReceiptText = if (lastReceiptOk) {
+            "[살아있는 자본: 코스피·기업 장기투자 300 T 예치]\n" +
+                "자산가(지갑2) Base -> 장기투자 락업 완료! (현재 장기투자 ${res.optLong("longInvest")} T)\n" +
+                "장기투자 자산은 여수로 방전 0.00%% 완전 면제됩니다!"
+        } else {
+            "자산가(지갑2) 잔액이 부족하거나 동결되어 장기투자 예치 불가 (초기화 후 재시도)"
+        }
+        refreshStateAndRender()
+    }
+
+    private fun runGhostMerchantAttack() {
+        var lastRc = JSONObject()
+        for (i in 0 until 6) {
+            nonceSeq += 1
+            val rttNs = GroundPayNative.nativeCaptureTapRttNs(0L)
+            lastRc = JSONObject(
+                GroundPayNative.nativeCommitTx(
+                    2, 6, 100L, 1, nonceSeq, rttNs, true, false, 0
+                )
+            )
+        }
+        vibrateShort()
+        formatReceipt(lastRc, "대기업 편법: 유령회사(유령6) 몰아주기 6연타")
         refreshStateAndRender()
     }
 
@@ -894,7 +974,7 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
 
     private fun runWashAttack() {
         var lastRc = JSONObject()
-        for (i in 0 until 3) {
+        for (i in 0 until 5) {
             nonceSeq += 1
             val rttNs = GroundPayNative.nativeCaptureTapRttNs(0L)
             lastRc = JSONObject(
@@ -904,7 +984,7 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
             )
         }
         vibrateShort()
-        formatReceipt(lastRc, "동일 상대 자전거래 3연타 (5% 마찰 환수 -> 공격자 손해!)")
+        formatReceipt(lastRc, "동일 상대 자전 5연타 (극단 페널티 6%->50% 슬래싱!)")
         refreshStateAndRender()
     }
 
@@ -929,16 +1009,16 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
             val res = JSONObject(GroundPayNative.nativeRunChaosBench())
             val txt = String.format(
                 Locale.US,
-                "판정: %s\n" +
+                "판정: %s (9대 공격 + 5,000 TX)\n" +
                     "처리량: %,.0f TPS (%.2f µs/TX · 5,000건 %.2f ms)\n" +
                     "ARMv8 CNTVCT_EL0: %s\n" +
-                    "1. 선한 100T -> 상대 %dT (인플레이션 0T: %s)\n" +
-                    "2. 원격 릴레이 차단: %d / 10\n" +
-                    "3. 자전거래 50연타: %d/50 차단 · 공격자 손해=%s (+%dT 환수)\n" +
-                    "4. 시빌 10계정 원형공격: 보너스 %dT (면역=%s)\n" +
-                    "5. 잠자는 돈 감가 환류: +%dT -> 공동풀 (보너스지급 %dT)\n" +
-                    "6. 10중 중복 방어: %d/9 · 이중지불 슬래싱: %s\n" +
-                    "7. 복식부기 보존 오차: %d T (Audit %s)\n" +
+                    "1. 선한 100T -> 인증상점 %dT (인플레 0T: %s)\n" +
+                    "2. 유령회사 편법 탐지 & 동결: %s\n" +
+                    "3. 비대칭 UBI (선량 수령 / 악의 0원 박탈): %s\n" +
+                    "4. 자전 50연타: %d/50 차단 · 최대 페널티 %d%% (공격자 손해=%s)\n" +
+                    "5. 시빌 10계정 원형공격: 보너스 %dT (면역=%s)\n" +
+                    "6. 원격 릴레이: %d/10 차단 · 10중 중복: %d/9 · 이중지불: %s\n" +
+                    "7. 여수로 환류: +%dT · 복식부기 오차: %d T (Audit %s)\n" +
                     "Merkle: %s...",
                 if (res.optBoolean("ok")) "ALL PASS ✓" else "FAIL",
                 res.optDouble("tps"),
@@ -947,16 +1027,17 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
                 if (res.optInt("cntvct") == 1) "직접 레지스터 ✓" else "MONOTONIC_RAW",
                 res.optLong("sample100ToRecv"),
                 if (res.optBoolean("zeroInflationOk")) "PASS ✓" else "FAIL",
-                res.optInt("relayBlocked"),
+                if (res.optBoolean("ghostOk")) "적발·영구동결 ✓" else "FAIL",
+                if (res.optBoolean("asymUbiOk")) "PASS ✓" else "FAIL",
                 res.optInt("washBlocked"),
+                res.optInt("maxPen"),
                 if (res.optBoolean("washLoses")) "YES ✓" else "NO",
-                res.optLong("friction"),
                 res.optLong("sybilBonus"),
                 if (res.optBoolean("sybilImmune")) "PASS ✓" else "FAIL",
-                res.optLong("demurrage"),
-                res.optLong("poolBonuses"),
+                res.optInt("relayBlocked"),
                 res.optInt("replayCaught"),
                 if (res.optBoolean("fraudOk")) "즉시 동결 ✓" else "FAIL",
+                res.optLong("demurrage"),
                 res.optLong("diff"),
                 if (res.optBoolean("auditOk")) "OK ✓" else "FAIL",
                 res.optString("merkleRoot")
@@ -976,21 +1057,24 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
             1 -> "중복 전송 차단 (Idempotent)"
             -1 -> "원격 릴레이 공격 차단! (물리 광속 한계 초과)"
             -2 -> "잔액 부족"
-            -3 -> "동결된 사기 지갑 (결제 불가)"
+            -3 -> "동결된 사기/유령 지갑 (결제 불가)"
             -5 -> "오프라인 이중지불 적발! 지갑 즉시 동결·슬래싱"
+            -7 -> "유령회사(페이퍼컴퍼니) 적발! 극단 페널티 몰수 & 가맹점 박탈·동결"
             else -> "거절 코드 $st"
         }
         val amt = rc.optLong("amount")
         val bon = rc.optLong("bonus")
         val fric = rc.optLong("friction")
+        val penPct = rc.optInt("penaltyPct", 0)
+        val strikes = rc.optInt("strikes", 0)
         val recvNet = rc.optLong("receiverNet", amt + bon - fric)
         val toMerchant = rc.optBoolean("toMerchant", true)
         val flowSummary = when {
-            st != 0 -> "거래 미실행 (잔액 변동 0 T)"
-            fric > 0L -> "나 -${amt} T -> 상대 +${recvNet} T + 공동풀 +${fric} T 환수 (자전거래 손해! ΔM=0)"
-            bon > 0L -> "나 -${amt} T + 공동풀 -${bon} T -> 인증상점 +${recvNet} T (인플레이션 0 T! ΔM=0)"
-            !toMerchant -> "나 -${amt} T -> 개인 +${recvNet} T (시빌 원형방어: 개인간 보너스 0 T · ΔM=0)"
-            else -> "나 -${amt} T -> 상대 +${recvNet} T (1:1 일반이체 · ΔM=0)"
+            st != 0 && st != -7 -> "거래 미실행 (잔액 변동 0 T)"
+            fric > 0L -> "나 -${amt}T -> 상대 +${recvNet}T + 공동풀 +${fric}T 몰수 (페널티 ${penPct}% · 경고 ${strikes}회 · ΔM=0)"
+            bon > 0L -> "나 -${amt}T + 공동풀 -${bon}T -> 인증상점 +${recvNet}T (인플레 0T! ΔM=0)"
+            !toMerchant -> "나 -${amt}T -> 개인 +${recvNet}T (시빌 원형방어: 개인간 보너스 0T · ΔM=0)"
+            else -> "나 -${amt}T -> 상대 +${recvNet}T (1:1 일반이체 · ΔM=0)"
         }
         lastReceiptText = String.format(
             Locale.US,
@@ -1081,6 +1165,21 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
             row.addView(tv)
         }
         return row
+    }
+
+    private fun makeCompactBtn(label: String, bg: Int, fg: Int, border: Int, leftDp: Int, onClick: () -> Unit): TextView {
+        return TextView(this).apply {
+            text = label
+            gravity = Gravity.CENTER
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(4), dp(8), dp(4), dp(8))
+            styleChip(this, bg, fg, border)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                if (leftDp > 0) leftMargin = dp(leftDp)
+            }
+            setOnClickListener { onClick() }
+        }
     }
 
     private fun makeAttackBtn(label: String, leftDp: Int, onClick: () -> Unit): TextView {
