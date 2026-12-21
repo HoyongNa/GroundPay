@@ -44,15 +44,17 @@ class GroundPayHceService : HostApduService() {
         }
 
         private val SW_OK = byteArrayOf(0x90.toByte(), 0x00)
+        private val SW_NOT_ARMED = byteArrayOf(0x69.toByte(), 0x85.toByte())
         private val SW_UNKNOWN = byteArrayOf(0x6D.toByte(), 0x00)
 
+        @Volatile var isArmed: Boolean = false
         @Volatile var activeFromId: Int = 1
         @Volatile var activeToId: Int = 3
-        @Volatile var activeAmount: Long = 100L
-        @Volatile var activeActKind: Int = 3
+        @Volatile var activeAmount: Long = 50L
+        @Volatile var activeActKind: Int = 1
         @Volatile var hceServedCount: Int = 0
         @Volatile var lastServedFrame160: ByteArray = ByteArray(0)
-        @Volatile var onVoucherServed: ((String) -> Unit)? = null
+        @Volatile var onVoucherServed: ((Long) -> Unit)? = null
     }
 
     override fun processCommandApdu(commandApdu: ByteArray?, extras: Bundle?): ByteArray {
@@ -79,8 +81,9 @@ class GroundPayHceService : HostApduService() {
             return out
         }
 
-        // 3. GET_VOUCHER (80 CA 00 00) -> 160B signed C11 GsFlowTxFrame + 90 00
+        // 3. GET_VOUCHER (80 CA 00 00) -> ONLY served when user explicitly armed Pay mode!
         if (commandApdu[0] == 0x80.toByte() && commandApdu[1] == 0xCA.toByte()) {
+            if (!isArmed) return SW_NOT_ARMED
             val frame160 = GroundPayNative.nativeBuildHceVoucher160(
                 activeFromId, activeToId, activeAmount, activeActKind
             )
@@ -93,8 +96,9 @@ class GroundPayHceService : HostApduService() {
             return out
         }
 
-        // 4. GET_HW_SIG (80 CD 00 00 08 <8B N_r>) -> StrongBox/TEE ECDSA P-256 Sig over (frame160 || N_r) + PubKey
+        // 4. GET_HW_SIG (80 CD 00 00 08 <8B N_r>) -> StrongBox/TEE ECDSA P-256 Sig + Atomic Single-Shot Disarm!
         if (commandApdu[0] == 0x80.toByte() && commandApdu[1] == 0xCD.toByte() && commandApdu.size >= 13) {
+            if (!isArmed) return SW_NOT_ARMED
             val nonce8 = commandApdu.copyOfRange(5, 13)
             val frame = lastServedFrame160
             if (frame.size != 160) return SW_UNKNOWN
@@ -105,15 +109,17 @@ class GroundPayHceService : HostApduService() {
             val pub = HardwareKeyVault.getPublicKeyX509()
             if (sig.isEmpty() || pub.isEmpty() || (1 + sig.size + pub.size) > 253) return SW_UNKNOWN
 
+            // Single-shot disarm BEFORE returning signature so accidental double-tap is impossible
+            isArmed = false
+            val paidAmt = activeAmount
+
             val out = ByteArray(1 + sig.size + pub.size + 2)
             out[0] = (sig.size and 0xFF).toByte()
             System.arraycopy(sig, 0, out, 1, sig.size)
             System.arraycopy(pub, 0, out, 1 + sig.size, pub.size)
             out[out.size - 2] = 0x90.toByte()
             out[out.size - 1] = 0x00
-            onVoucherServed?.invoke(
-                "2-Way NFC + ${HardwareKeyVault.hwLevelLabel} 서명 송출 #$hceServedCount (지갑$activeFromId->부스$activeToId ${activeAmount}T)"
-            )
+            onVoucherServed?.invoke(paidAmt)
             return out
         }
 

@@ -29,12 +29,13 @@ import org.json.JSONObject
 class MainActivity : Activity(), NfcAdapter.ReaderCallback {
 
     private var nfcAdapter: NfcAdapter? = null
+    private var payArmed: Boolean = false
     private var receiveMode: Boolean = false
-    private var lastTxLatencyMs: Double = 0.0
 
     private lateinit var balanceView: TextView
     private lateinit var statusDotView: TextView
     private lateinit var amountInput: EditText
+    private lateinit var payBtn: Button
     private lateinit var receiveBtn: Button
     private lateinit var receiptView: TextView
 
@@ -46,14 +47,16 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
         setContentView(buildMinimalUi())
         refreshBalance()
 
+        GroundPayHceService.isArmed = false
         GroundPayHceService.activeFromId = 1
         GroundPayHceService.activeToId = 3
         GroundPayHceService.activeAmount = 50L
         GroundPayHceService.activeActKind = 1
 
-        GroundPayHceService.onVoucherServed = { _ ->
+        GroundPayHceService.onVoucherServed = { amt ->
             runOnUiThread {
-                val amt = GroundPayHceService.activeAmount
+                payArmed = false
+                updateModeUi()
                 val vc = HardwareKeyVault.nextMonotonicCounter(applicationContext)
                 val t0 = GroundPayNative.nativeReadHwClockNs()
                 val raw = GroundPayNative.nativeCommitTx(
@@ -63,9 +66,9 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
                 val obj = JSONObject(raw)
                 refreshBalance()
                 if (obj.optInt("status", -1) == 0) {
-                    showReceipt("✓ ${amt} T NFC 송출 완료 · 수수료 0 · ${"%.2f".format(dtMs)} ms", true)
+                    showReceipt("✓ ${amt} T NFC 결제 완료 · 수수료 0 · ${"%.2f".format(dtMs)} ms", true)
                 } else {
-                    showReceipt("NFC 송출 거절 (${obj.optInt("status", -1)})", false)
+                    showReceipt("결제 거절 (${obj.optInt("status", -1)})", false)
                 }
             }
         }
@@ -173,8 +176,8 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
             layoutParams = LinearLayout.LayoutParams(1, 0, 1f)
         })
 
-        // Primary Pay Button
-        val payBtn = Button(this).apply {
+        // Primary Pay Button (Arms NFC HCE — NEVER deducts until real NFC tap completes!)
+        payBtn = Button(this).apply {
             text = "결제하기  (NFC)"
             isAllCaps = false
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
@@ -184,7 +187,7 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(56)
             )
-            setOnClickListener { performInstantPay() }
+            setOnClickListener { togglePayArm() }
         }
         root.addView(payBtn)
 
@@ -222,48 +225,47 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
     private fun currentAmount(): Long =
         amountInput.text.toString().toLongOrNull()?.coerceAtLeast(1L) ?: 10L
 
-    private fun performInstantPay() {
+    private fun togglePayArm() {
+        if (payArmed) {
+            payArmed = false
+            GroundPayHceService.isArmed = false
+            updateModeUi()
+            showReceipt("결제 대기를 취소했습니다 (차감 없음)", true)
+            return
+        }
+        val adapter = nfcAdapter
+        if (adapter == null || !adapter.isEnabled) {
+            showReceipt("기기 NFC를 먼저 켜주세요", false)
+            return
+        }
         val amt = currentAmount()
         if (amt > 250L) {
             showReceipt("오프라인 1회 한도 초과 (최대 250 T)", false)
             return
         }
-        GroundPayHceService.activeAmount = amt
-        val t0 = GroundPayNative.nativeReadHwClockNs()
-        val vc = HardwareKeyVault.nextMonotonicCounter(applicationContext)
-        val rttNs = GroundPayNative.nativeCaptureTapRttNs(0L)
-        val raw = GroundPayNative.nativeCommitTx(
-            1, 3, amt, 1, t0, rttNs, true, true, vc
-        )
-        val frame160 = GroundPayNative.nativeGetLastFrame160()
-        val hwSig = if (frame160.size == 160) HardwareKeyVault.signEcdsaSha256(frame160) else ByteArray(0)
-        val hwOk = hwSig.isNotEmpty() && HardwareKeyVault.verifyEcdsaSha256(
-            HardwareKeyVault.getPublicKeyX509(), frame160, hwSig
-        )
-        val dtMs = (GroundPayNative.nativeReadHwClockNs() - t0) / 1e6
-        lastTxLatencyMs = dtMs
-
-        val obj = JSONObject(raw)
-        val status = obj.optInt("status", -1)
-        refreshBalance()
-        if (status == 0 && hwOk) {
-            showReceipt("✓ ${amt} T 결제 완료 · 수수료 0 · ${"%.2f".format(dtMs)} ms", true)
-        } else {
-            val msg = when (status) {
-                -2 -> "잔액 부족"
-                -1 -> "릴레이 지연 이상 차단"
-                -5 -> "오프라인 카운터 재사용 차단"
-                else -> "결제 거절 ($status)"
-            }
-            showReceipt(msg, false)
+        val curBal = currentBalance()
+        if (amt > curBal) {
+            showReceipt("잔액이 부족합니다 (현재 ${curBal} T)", false)
+            return
         }
+        if (receiveMode) toggleReceiveMode()
+
+        GroundPayHceService.activeAmount = amt
+        GroundPayHceService.isArmed = true
+        payArmed = true
+        updateModeUi()
+        showReceipt("상대 폰(받기 모드) 뒷면에 대면 ${amt} T가 결제됩니다", true)
     }
 
     private fun toggleReceiveMode() {
         val adapter = nfcAdapter
         if (adapter == null || !adapter.isEnabled) {
-            showReceipt("기기 NFC가 꺼져 있습니다", false)
+            showReceipt("기기 NFC를 먼저 켜주세요", false)
             return
+        }
+        if (payArmed) {
+            payArmed = false
+            GroundPayHceService.isArmed = false
         }
         receiveMode = !receiveMode
         if (receiveMode) {
@@ -272,12 +274,38 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
                 NfcAdapter.FLAG_READER_NFC_A or NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK,
                 null
             )
-            receiveBtn.text = "상대 폰을 뒷면에 대세요..."
-            statusDotView.text = "● NFC 수신 대기"
+            showReceipt("결제 대기 중인 상대 폰을 뒷면에 대세요", true)
         } else {
             adapter.disableReaderMode(this)
-            receiveBtn.text = "받기  (NFC 수신)"
-            statusDotView.text = "● 오프라인 준비됨"
+            receiptView.visibility = View.INVISIBLE
+        }
+        updateModeUi()
+    }
+
+    private fun updateModeUi() {
+        amountInput.isEnabled = !payArmed && !receiveMode
+        when {
+            payArmed -> {
+                payBtn.text = "NFC 결제 대기 중 (${GroundPayHceService.activeAmount} T) · 취소"
+                payBtn.background = pillBg("#059669", 28)
+                receiveBtn.text = "받기  (NFC 수신)"
+                statusDotView.text = "● NFC 대기 중"
+                statusDotView.setTextColor(Color.parseColor("#059669"))
+            }
+            receiveMode -> {
+                payBtn.text = "결제하기  (NFC)"
+                payBtn.background = pillBg("#111827", 28)
+                receiveBtn.text = "NFC 수신 대기 중 · 취소"
+                statusDotView.text = "● NFC 수신 대기"
+                statusDotView.setTextColor(Color.parseColor("#2563EB"))
+            }
+            else -> {
+                payBtn.text = "결제하기  (NFC)"
+                payBtn.background = pillBg("#111827", 28)
+                receiveBtn.text = "받기  (NFC 수신)"
+                statusDotView.text = "● 오프라인 준비됨"
+                statusDotView.setTextColor(Color.parseColor("#059669"))
+            }
         }
     }
 
@@ -296,6 +324,10 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
             if (chal.size < 10) return
 
             val vResp = iso.transceive(GroundPayHceService.GET_VOUCHER_APDU)
+            if (vResp.size == 2 && vResp[0] == 0x69.toByte() && vResp[1] == 0x85.toByte()) {
+                runOnUiThread { showReceipt("상대 폰이 '결제하기' 대기 상태가 아닙니다", false) }
+                return
+            }
             if (vResp.size < 162) return
             val frame160 = vResp.copyOfRange(0, 160)
 
@@ -315,10 +347,11 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
             val rttMs = rttNs / 1e6
 
             runOnUiThread {
+                if (receiveMode) toggleReceiveMode()
                 refreshBalance()
                 if (sigOk && c11Obj.optInt("status", -1) == 0) {
                     val amt = c11Obj.optLong("amount", 0L)
-                    showReceipt("✓ ${amt} T NFC 수신 검증 완료 · ${"%.1f".format(rttMs)} ms", true)
+                    showReceipt("✓ +${amt} T NFC 수신 완료 · 수수료 0 · ${"%.1f".format(rttMs)} ms", true)
                 } else {
                     showReceipt("NFC 검증 실패 (${"%.1f".format(rttMs)} ms)", false)
                 }
@@ -332,21 +365,29 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
 
     override fun onPause() {
         super.onPause()
+        if (payArmed) {
+            payArmed = false
+            GroundPayHceService.isArmed = false
+            updateModeUi()
+        }
         if (receiveMode) toggleReceiveMode()
     }
 
-    private fun refreshBalance() {
-        try {
+    private fun currentBalance(): Long {
+        return try {
             val st = JSONObject(GroundPayNative.nativeGetStateJson())
             val wallets = st.optJSONArray("wallets")
             if (wallets != null && wallets.length() > 0) {
                 val w1 = wallets.getJSONObject(0)
-                val total = w1.optLong("bal", 0L) + w1.optLong("ubi", 0L)
-                balanceView.text = "$total T"
-            }
+                w1.optLong("bal", 0L) + w1.optLong("ubi", 0L)
+            } else 500L
         } catch (_: Exception) {
-            balanceView.text = "500 T"
+            500L
         }
+    }
+
+    private fun refreshBalance() {
+        balanceView.text = "${currentBalance()} T"
     }
 
     private fun showReceipt(msg: String, ok: Boolean) {

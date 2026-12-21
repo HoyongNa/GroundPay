@@ -267,8 +267,9 @@ Java_ai_groundstudio_pay_GroundPayNative_nativeVerifyIncoming160(
         return (*env)->NewStringUTF(env, "{\"status\":-6,\"error\":\"bad_signature\"}");
     }
     uint32_t rtt32 = (measuredRttNs > 0 && measuredRttNs < 0x7FFFFFFFLL) ? (uint32_t)measuredRttNs : 380400u;
+    /* Receiver-side perspective: credit local Wallet 1 (Me) from remote peer Wallet 2 */
     GsTxReceipt rc = gs_ledger_commit_tx(
-        &g_live, f.from_wallet, f.to_wallet, f.amount_units, f.act_kind,
+        &g_live, 2u, 1u, f.amount_units, GS_ACT_TRANSFER,
         f.tx_nonce, gs_read_hw_clock_ns(), rtt32, 1, (f.flags & 2u) ? 1 : 0, f.voucher_counter
     );
     pthread_mutex_unlock(&g_live_mtx);

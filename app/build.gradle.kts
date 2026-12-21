@@ -12,8 +12,8 @@ android {
         applicationId = "ai.groundstudio.pay"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "2.1.0-minimal"
+        versionCode = 6
+        versionName = "2.1.1-nfc-armed"
 
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
         externalNativeBuild {
