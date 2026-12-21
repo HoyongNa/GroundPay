@@ -183,6 +183,7 @@ const MIME = {
   '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
+  '.pdf': 'application/pdf',
   '.apk': 'application/vnd.android.package-archive',
 };
 const GZIP_EXTS = new Set(['.html', '.css', '.js', '.json', '.svg']);
